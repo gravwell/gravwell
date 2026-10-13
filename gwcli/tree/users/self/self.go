@@ -143,13 +143,13 @@ func sessions() action.Pair {
 func groups() action.Pair {
 	return scaffoldlist.NewListAction("display your group memberships", "Display groups you are a part of.", types.Group{},
 		func(fs *pflag.FlagSet, _ scaffoldlist.DataParameters) ([]types.Group, error) {
-			return connection.Client.Groups()
+			return connection.Client.MyGroups()
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{Use: "groups"},
+			Use: "groups",
 			Pretty: func(_ *pflag.FlagSet, _ []string, _ map[string]string, _ scaffoldlist.DataParameters) (string, error) {
-				groups, err := connection.Client.Groups()
+				groups, err := connection.Client.MyGroups()
 				if err != nil {
 					return "", err
 				} else if len(groups) < 1 {
@@ -167,12 +167,12 @@ func groups() action.Pair {
 
 func logoutAll() action.Pair {
 	return scaffold.NewBasicAction("logout-all", "logout all sessions", "Terminate all active sessions for your user.",
-		func(fs *pflag.FlagSet) (string, tea.Cmd) {
+		func(fs *pflag.FlagSet) ([]scaffold.Result, tea.Cmd) {
 			if err := connection.Client.LogoutAll(); err != nil {
-				return err.Error(), nil
+				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
 			connection.End()
-			return "Successfully logged out all sessions", tea.Quit
+			return []scaffold.Result{{Output: "Successfully logged out all sessions", Success: true}}, tea.Quit
 		}, scaffold.BasicOptions{
 			CommonOptions: scaffold.CommonOptions{
 				Usage:   "logout-all",

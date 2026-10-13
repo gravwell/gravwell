@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,7 +34,8 @@ const (
 )
 
 var (
-	ErrNotAdmin = errors.New("You are not an admin")
+	ErrNotAdmin      = errors.New("You are not an admin")
+	ErrNoIngesterIDs = errors.New("no ingester IDs provided")
 )
 
 // IsAdmin checks if the logged-in user is an admin.
@@ -48,43 +50,17 @@ func (c *Client) IsAdmin() (bool, error) {
 // LockUserAccount (admin-only) locks a user account. The user will be unable
 // to log in until unlocked, and all existing sessions will be terminated.
 func (c *Client) LockUserAccount(id int32) error {
-	return c.putStaticURL(lockUrl(id), nil)
+	return c.putStaticURL(usersIdLockUrl(id), nil)
 }
 
 // UnlockUserAccount (admin-only) unlocks a user account.
 func (c *Client) UnlockUserAccount(id int32) error {
-	return c.deleteStaticURL(lockUrl(id), nil)
-}
-
-// AddUser (admin-only) creates a new user. The user and pass parameters specify login information.
-// The name parameter is the user's real name and the email parameter is the user's
-// email address. If 'admin' is set to true, the user will be flagged as an administrator.
-func (c *Client) AddUser(user, pass, name, email string, admin bool) error {
-	userDetails := types.AddUser{
-		Username: user,
-		Password: pass,
-		Name:     name,
-		Email:    email,
-		Admin:    admin,
-	}
-	if err := c.postStaticURL(ADD_USER_URL, userDetails, nil); err != nil {
-		return err
-	}
-	return nil
-}
-
-// AddGroup (admin-only) creates a new group with the given name and description.
-func (c *Client) AddGroup(name, desc string) error {
-	gpInfo := types.AddGroup{
-		Name:        name,
-		Description: desc,
-	}
-	return c.postStaticURL(groupUrl(), gpInfo, nil)
+	return c.deleteStaticURL(usersIdLockUrl(id), nil)
 }
 
 // changePass will change a users password
 func (c *Client) changePass(id int32, req types.ChangePassword) error {
-	if err := c.putStaticURL(usersChangePassUrl(id), req); err != nil {
+	if err := c.putStaticURL(usersIdPasswordUrl(id), req); err != nil {
 		return err
 	}
 	return nil
@@ -121,13 +97,13 @@ func (c *Client) SetDefaultSearchGroups(uid int32, gids []int32) error {
 		if !me.Admin {
 			return errors.New("Only admins can change another user's default search groups")
 		} else {
-			if err := c.methodStaticURL(http.MethodGet, usersInfoUrl(uid), &udet); err != nil {
+			if err := c.methodStaticURL(http.MethodGet, usersIdUrl(uid), &udet); err != nil {
 				return err
 			}
 		}
 	}
 
-	_, err = c.patch[types.UserPatch, types.User](usersInfoUrl(uid), types.UserPatch{DefaultSearchGroups: types.NewOptional(gids)})
+	_, err = c.patch[types.UserPatch, types.User](usersIdUrl(uid), types.UserPatch{DefaultSearchGroups: types.NewOptional(gids)})
 	return err
 }
 
@@ -145,7 +121,7 @@ func (c *Client) GetDefaultSearchGroups(uid int32) (gids []int32, err error) {
 			err = errors.New("Only admins can get another user's default search groups")
 			return
 		} else {
-			if err = c.methodStaticURL(http.MethodGet, usersInfoUrl(uid), &udet); err != nil {
+			if err = c.methodStaticURL(http.MethodGet, usersIdUrl(uid), &udet); err != nil {
 				return
 			}
 		}
@@ -168,18 +144,18 @@ func (c *Client) AddUserToGroup(uid, gid int32) error {
 	uag := types.UserAddGroups{
 		GIDs: []int32{gid},
 	}
-	return c.postStaticURL(usersGroupUrl(uid), uag, nil)
+	return c.postStaticURL(usersIdGroupsUrl(uid), uag, nil)
 }
 
 // DeleteUserFromGroup removes a user from a group.
 func (c *Client) DeleteUserFromGroup(uid, gid int32) error {
-	return c.deleteStaticURL(usersGroupIdUrl(uid, gid), nil)
+	return c.deleteStaticURL(usersIdGroupsGroupIdUrl(uid, gid), nil)
 }
 
 // GetUserGroups (admin-only) returns information about groups to which the user belongs.
 func (c *Client) GetUserGroups(uid int32) ([]types.Group, error) {
 	var udet types.User
-	if err := c.getStaticURL(usersInfoUrl(uid), &udet); err != nil {
+	if err := c.getStaticURL(usersIdUrl(uid), &udet); err != nil {
 		return nil, err
 	}
 	return udet.Groups, nil
@@ -189,7 +165,7 @@ func (c *Client) GetUserGroups(uid int32) ([]types.Group, error) {
 // Only administrators or members of the group may call this function.
 func (c *Client) GetGroupUsers(gid int32) ([]types.User, error) {
 	var udets []types.User
-	if err := c.getStaticURL(groupMembersUrl(gid), &udets); err != nil {
+	if err := c.getStaticURL(groupsIdMembersUrl(gid), &udets); err != nil {
 		return nil, err
 	}
 	return udets, nil
@@ -199,7 +175,7 @@ func (c *Client) GetGroupUsers(gid int32) ([]types.User, error) {
 func (c *Client) Sessions(id int32) ([]types.Session, error) {
 	userSessResp := types.UserSessions{}
 
-	if err := c.getStaticURL(sessionsUrl(id), &userSessResp); err != nil {
+	if err := c.getStaticURL(usersIdSessionsUrl(id), &userSessResp); err != nil {
 		return nil, err
 	}
 	return userSessResp.Sessions, nil
@@ -208,13 +184,13 @@ func (c *Client) Sessions(id int32) ([]types.Session, error) {
 
 // GetLicenseInfo returns information about the currently installed license.
 func (c *Client) GetLicenseInfo() (li types.LicenseInfo, err error) {
-	err = c.getStaticURL(licenseInfoUrl(), &li)
+	err = c.getStaticURL(licenseUrl(), &li)
 	return
 }
 
 // GetLicenseSKU returns the SKU for the license in use.
 func (c *Client) GetLicenseSKU() (sku string, err error) {
-	err = c.getStaticURL(licenseSKUUrl(), &sku)
+	err = c.getStaticURL(licenseSkuUrl(), &sku)
 	return
 }
 
@@ -279,7 +255,7 @@ func (c *Client) UploadLicenseFile(f string) ([]types.LicenseUpdateError, error)
 // object which is authenticated as the specified user.
 func (c *Client) Impersonate(uid int32) (nc *Client, err error) {
 	var loginResp types.LoginResponse
-	if err = c.methodStaticURL(http.MethodGet, usersAdminImpersonate(uid), &loginResp); err != nil {
+	if err = c.methodStaticURL(http.MethodGet, usersIdSuUrl(uid), &loginResp); err != nil {
 		return
 	}
 	//create the header map and stuff our user-agent in there
@@ -330,117 +306,8 @@ func (c *Client) AddIndexer(dialstring string) (map[string]string, error) {
 	req := types.IndexerRequest{DialString: dialstring}
 
 	var errors map[string]string
-	err := c.postStaticURL(addIndexerUrl(), req, &errors)
+	err := c.postStaticURL(indexersUrl(), req, &errors)
 	return errors, err
-}
-
-// ExtractionSupportedEngines returns a list of valid engines for use in
-// autoextraction definitions.
-func (c *Client) ExtractionSupportedEngines() (v []string, err error) {
-	err = c.getStaticURL(extractionEnginesUrl(), &v)
-	return
-}
-
-// ListExtractions returns the list of autoextraction definitions available
-// to the current user.
-func (c *Client) ListExtractions(opts *types.QueryOptions) (ret types.AXListResponse, err error) {
-	if opts == nil {
-		opts = &types.QueryOptions{}
-	}
-	err = c.postStaticURL(EXTRACTORS_LIST_URL, opts, &ret)
-	return
-}
-
-// ListAllExtractions returns the list of autoextraction definitions available
-// to the current user, setting admin mode to true -- admin users will receive ALL definitions.
-func (c *Client) ListAllExtractions(opts *types.QueryOptions) (ret types.AXListResponse, err error) {
-	if opts == nil {
-		opts = &types.QueryOptions{}
-	}
-	opts.AdminMode = true
-	err = c.postStaticURL(EXTRACTORS_LIST_URL, opts, &ret)
-	return
-}
-
-// GetExtraction returns a particular extraction by UUID
-func (c *Client) GetExtraction(id string) (d types.AX, err error) {
-	err = c.getStaticURL(extractionIdUrl(id), &d)
-	return
-}
-
-// FindExtraction returns the most appropriate extraction for a given tag
-func (c *Client) FindExtraction(tag string) (d types.AX, err error) {
-	err = c.getStaticURL(extractionFindUrl(tag), &d)
-	return
-}
-
-// DeleteExtraction deletes the specified autoextraction.
-func (c *Client) DeleteExtraction(id string) (wrs []types.WarnResp, err error) {
-	if err = c.deleteStaticURL(extractionIdUrl(id), nil); err == io.EOF {
-		err = nil
-	}
-	return
-}
-
-// PurgeExtraction deletes the specified autoextraction.
-func (c *Client) PurgeExtraction(id string) (wrs []types.WarnResp, err error) {
-	if err = c.deleteStaticURL(extractionIdUrl(id), nil, ezParam("purge", "true")); err == io.EOF {
-		err = nil
-	}
-	return
-}
-
-// TestAddExtraction validates an autoextractor definition.
-func (c *Client) TestAddExtraction(d types.AX) (wrs []types.WarnResp, err error) {
-	if err = c.postStaticURL(extractionsTestUrl(), d, nil); err == io.EOF {
-		err = nil
-	}
-	return
-}
-
-// AddExtraction installs an autoextractor definition, returning the UUID of the new
-// extraction or an error if it is invalid.
-func (c *Client) AddExtraction(d types.AX) (result types.AX, wrs []types.WarnResp, err error) {
-	if err = c.postStaticURL(extractionsUrl(), d, &result); err == io.EOF {
-		err = nil
-	}
-	return
-}
-
-// UpdateExtraction modifies an existing autoextractor and returns the complete, updated struct.
-func (c *Client) UpdateExtraction(ID string, p types.AXPatch) (updated types.AX, err error) {
-	if ID == "" {
-		return types.AX{}, ErrEmptyID
-	}
-	return c.patch[types.AXPatch, types.AX](extractionIdUrl(ID), p)
-}
-
-// UploadExtraction uploads a TOML-formatted byteslice containing one or more autoextractor
-// definitions. Gravwell will parse these definitions and install or update autoextractors
-// as appropriate.
-func (c *Client) UploadExtraction(b []byte) (wrs []types.WarnResp, err error) {
-	var part io.Writer
-	var resp *http.Response
-	bb := new(bytes.Buffer)
-	wtr := multipart.NewWriter(bb)
-	if part, err = wtr.CreateFormFile(`extraction`, `extraction`); err != nil {
-		return
-	} else if _, err = part.Write(b); err != nil {
-		return
-	}
-	if err = wtr.Close(); err != nil {
-		return
-	}
-	resp, err = c.methodRequestURL(http.MethodPost, extractionsUploadUrl(), wtr.FormDataContentType(), bb)
-	if err != nil {
-		return
-	}
-	defer drainResponse(resp)
-	if resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("Bad Status %s(%d): %v", resp.Status, resp.StatusCode, getBodyErr(resp.Body))
-		return
-	}
-	return
 }
 
 // Backup generates a complete backup of all content on the Gravwell webserver and writes
@@ -548,7 +415,7 @@ func (c *Client) RestoreEncrypted(rdr io.Reader, password string) (err error) {
 // and therefore using the datastore.  This means that certain resource changes may take some
 // time to fully distribute. This is an admin-only function.
 func (c *Client) DeploymentInfo() (di types.DeploymentInfo, err error) {
-	err = c.getStaticURL(deploymentUrl(), &di)
+	err = c.getStaticURL(infoDeploymentUrl(), &di)
 
 	return
 }
@@ -564,7 +431,7 @@ func (c *Client) PurgeUser(id int32) error {
 	//enumerate and delete user assets
 
 	//persistent searches
-	if ss, err := nc.ListAllSearches(nil); err != nil {
+	if ss, err := nc.ListAllSearches(types.QueryOptions{}); err != nil {
 		return fmt.Errorf("failed to list search statuses %w", err)
 	} else if len(ss.Results) > 0 {
 		for _, s := range ss.Results {
@@ -577,7 +444,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//scheduled searches
-	if ss, err := nc.ListScheduledSearches(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if ss, err := nc.ListScheduledSearches(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get the users scheduled searches %d %w", id, err)
 	} else if len(ss.Results) > 0 {
 		for _, s := range ss.Results {
@@ -590,7 +457,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//scheduled scripts
-	if ss, err := nc.ListScheduledScripts(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if ss, err := nc.ListScheduledScripts(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get the users scheduled scripts %d %w", id, err)
 	} else if len(ss.Results) > 0 {
 		for _, s := range ss.Results {
@@ -603,7 +470,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//flows
-	if ss, err := nc.ListFlows(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if ss, err := nc.ListFlows(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get the users flows %d %w", id, err)
 	} else if len(ss.Results) > 0 {
 		for _, s := range ss.Results {
@@ -616,7 +483,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	// files
-	if lfr, err := nc.ListFiles(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if lfr, err := nc.ListFiles(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get files %d %w", id, err)
 	} else if lfr.TotalCount > 0 {
 		for _, f := range lfr.Results {
@@ -630,7 +497,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//kits
-	if ks, err := nc.ListKits(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if ks, err := nc.ListKits(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to list kits %w", err)
 	} else if len(ks.Results) > 0 {
 		for _, k := range ks.Results {
@@ -643,7 +510,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//kit builds
-	if kbs, err := nc.ListKitBuildHistory(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if kbs, err := nc.ListKitBuildHistory(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to list kit build history %w", err)
 	} else if len(kbs.Results) > 0 {
 		for _, k := range kbs.Results {
@@ -654,7 +521,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//actionables
-	if pvs, err := nc.ListActionables(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if pvs, err := nc.ListActionables(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to list actionables %w", err)
 	} else if len(pvs.Results) > 0 {
 		for _, p := range pvs.Results {
@@ -667,7 +534,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//macros
-	if ms, err := nc.ListMacros(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if ms, err := nc.ListMacros(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to list macros %w", err)
 	} else if len(ms.Results) > 0 {
 		for _, p := range ms.Results {
@@ -680,12 +547,12 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//API tokens
-	if toks, err := nc.ListTokens(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if toks, err := nc.ListTokens(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get user API tokens %w", err)
 	} else if len(toks.Results) > 0 {
 		for _, t := range toks.Results {
 			if t.OwnerID == id {
-				if err := nc.PurgeToken(t.ID); err != nil {
+				if err := nc.DeleteToken(t.ID); err != nil { // Tokens only ever hard delete
 					return fmt.Errorf("failed to delete user token %v - %w", t.ID, err)
 				}
 			}
@@ -693,12 +560,12 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//extractors
-	if exts, err := nc.ListExtractions(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if exts, err := nc.ListExtractions(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get user autoextractors %w", err)
 	} else if len(exts.Results) > 0 {
 		for _, e := range exts.Results {
 			if e.OwnerID == id {
-				if _, err := nc.PurgeExtraction(e.ID); err != nil {
+				if err := nc.DeleteExtraction(e.ID); err != nil {
 					return fmt.Errorf("failed to delete user extraction %v - %w", e.ID, err)
 				}
 			}
@@ -706,7 +573,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//resources
-	if rsr, err := nc.ListResources(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if rsr, err := nc.ListResources(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get user resource list %w", err)
 	} else if len(rsr.Results) > 0 {
 		for _, r := range rsr.Results {
@@ -719,7 +586,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//templates
-	if tmpls, err := nc.ListTemplates(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if tmpls, err := nc.ListTemplates(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get user templates %w", err)
 	} else if len(tmpls.Results) > 0 {
 		for _, t := range tmpls.Results {
@@ -732,7 +599,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//playbooks
-	if pbs, err := nc.ListPlaybooks(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if pbs, err := nc.ListPlaybooks(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get user playbooks %d %w", id, err)
 	} else if len(pbs.Results) > 0 {
 		for _, pb := range pbs.Results {
@@ -745,7 +612,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//dashboards
-	if dbs, err := nc.ListDashboards(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if dbs, err := nc.ListDashboards(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("Failed to get user dashboards %d %w", id, err)
 	} else if len(dbs.Results) > 0 {
 		for _, db := range dbs.Results {
@@ -758,7 +625,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//query library
-	if sls, err := nc.ListSavedQueries(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if sls, err := nc.ListSavedQueries(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get user search library list %w", err)
 	} else if len(sls.Results) > 0 {
 		for _, sl := range sls.Results {
@@ -771,7 +638,7 @@ func (c *Client) PurgeUser(id int32) error {
 	}
 
 	//preferences
-	if prefs, err := nc.ListUserPreferences(&types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
+	if prefs, err := nc.ListUserPreferences(types.QueryOptions{Filters: []types.Filter{types.Filter{Key: "OwnerID", Operation: "=", Values: []any{id}}}, IncludeDeleted: true}); err != nil {
 		return fmt.Errorf("failed to get user preferences list %w", err)
 	} else if len(prefs.Results) > 0 {
 		for _, p := range prefs.Results {
@@ -787,9 +654,29 @@ func (c *Client) PurgeUser(id int32) error {
 		return fmt.Errorf("failed to close impersonated client during purge %w", err)
 	}
 
-	return c.deleteStaticURL(usersInfoUrl(id), nil, ezParam("purge", "true")) //finally, delete the user
+	return c.deleteStaticURL(usersIdUrl(id), nil, ezParam("purge", "true")) //finally, delete the user
 }
 
-func (c *Client) ForgetIngester(id uuid.UUID) (err error) {
-	return c.deleteStaticURL(fmt.Sprintf(INGESTERS_TRACKING_URL, id), nil)
+// ForgetIngesters asks the system to stop tracking a set of missing ingesters.
+// The response carries a success or error status for every requested ID, ingester UUIDs are always
+// tracked and reported in canonical lowercase form.
+func (c *Client) ForgetIngesters(ids ...uuid.UUID) (resp types.ForgetIngestersResponse, err error) {
+	if len(ids) == 0 {
+		err = ErrNoIngesterIDs
+		return
+	}
+	strIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		strIDs = append(strIDs, id.String())
+	}
+	err = c.methodStaticPushURL(http.MethodDelete, INGESTERS_TRACKING_URL, nil, &resp, nil,
+		[]urlParam{ezParam("id", strings.Join(strIDs, ","))})
+	return
+}
+
+// ForgetAllMissingIngesters asks the system to stop tracking every missing ingester.
+// The response lists every ingester that was forgotten.
+func (c *Client) ForgetAllMissingIngesters() (resp types.ForgetIngestersResponse, err error) {
+	err = c.methodStaticPushURL(http.MethodDelete, INGESTERS_TRACKING_URL, nil, &resp, nil, nil)
+	return
 }

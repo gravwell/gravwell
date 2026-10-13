@@ -82,14 +82,14 @@ func Action() action.Pair {
 //
 // Returns the list of dispatchers and consumers so we don't have to hit the backend again.
 func prerequisites() (availDispatchers map[string]types.ScheduledSearch, availConsumers map[string]types.Flow, inv string, _ error) {
-	dispatchers, err := connection.Client.ListScheduledSearches(nil)
+	dispatchers, err := connection.Client.ListScheduledSearches(types.QueryOptions{})
 	if err != nil {
 		return nil, nil, "", err
 	} else if len(dispatchers.Results) < 1 {
 		return nil, nil, "No dispatchers available. Dispatchers may be scheduled searches. Please create one before creating an alert.", nil
 	}
 
-	consumers, err := connection.Client.ListFlows(nil)
+	consumers, err := connection.Client.ListFlows(types.QueryOptions{})
 	if err != nil {
 		return nil, nil, "", err
 	} else if len(consumers.Results) < 1 {
@@ -218,7 +218,7 @@ func readFlags(fs *pflag.FlagSet) (vals alertFlags, firstInvalid string) {
 			clilog.GetFlag(err)
 		}
 		if len(dispatchers) > 0 {
-			vals.dispatcherIDs = make([]string, len(dispatchers))
+			vals.dispatcherIDs = dispatchers
 			for i, dsp := range dispatchers {
 				if dsp == "" {
 					return vals, fmt.Sprintf("dispatcher %d is an empty ID string", i)
@@ -233,7 +233,7 @@ func readFlags(fs *pflag.FlagSet) (vals alertFlags, firstInvalid string) {
 			clilog.GetFlag(err)
 		}
 		if len(consumers) > 0 {
-			vals.consumerIDs = make([]string, len(consumers))
+			vals.consumerIDs = consumers
 			for i, cns := range consumers {
 				if cns == "" {
 					return vals, fmt.Sprintf("consumer %d is an empty ID string", i)

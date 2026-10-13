@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/gravwell/gravwell/v4/client/queryparams"
 	"github.com/gravwell/gravwell/v4/utils/jsoncompat"
 )
 
@@ -25,6 +26,25 @@ func (c *Client) post[RequestT, ResponseT any](url string, in *RequestT) (respon
 		return response, err
 	}
 	resp, err := c.reqDriver(http.MethodPost, url, body, nil)
+	defer drainResponse(resp)
+	if err != nil {
+		return response, err
+	}
+	if err := json.UnmarshalRead(resp.Body, &response, jsoncompat.Opts); err != nil {
+		return response, err
+	}
+
+	c.objLog.Log("WEB RECV", url, response)
+	return response, nil
+}
+
+// put submits a PUT request against the given url and expects ResponseT in return.
+func (c *Client) put[RequestT, ResponseT any](url string, in *RequestT) (response ResponseT, _ error) {
+	body, err := json.Marshal(in, jsoncompat.Opts)
+	if err != nil {
+		return response, err
+	}
+	resp, err := c.reqDriver(http.MethodPut, url, body, nil)
 	defer drainResponse(resp)
 	if err != nil {
 		return response, err
@@ -60,19 +80,29 @@ func (c *Client) patch[PatchT any, ResponseT any](url string, data PatchT) (patc
 	return patched, nil
 }
 
+// DeleteOptions is the base set of options supported by asset DELETE requests.
+type DeleteOptions struct {
+	// remove the item entirely, instead of the usual soft-delete. The item will be unrecoverable
+	Purge bool
+}
+
+func (o DeleteOptions) params() []urlParam {
+	var p []urlParam
+	if o.Purge {
+		p = append(p, urlParam{queryparams.Purge, "true"})
+	}
+	return p
+}
+
 // delete submits an empty DELETE request against the given URL.
 // It swallows 204s.
-func (c *Client) delete(url string, purge bool) error {
-	var params []urlParam
-	if purge {
-		params = append(params, urlParam{key: "purge", value: "true"})
-	}
+func (c *Client) delete(url string, params ...urlParam) error {
 	resp, err := c.reqDriver(http.MethodDelete, url, nil, []int{http.StatusNoContent}, params...)
 	defer drainResponse(resp)
 	return err
 }
 
-// GetOptions is the base set of options support by asset GET requests.
+// GetOptions is the base set of options supported by asset GET requests.
 type GetOptions struct {
 	IncludeDeleted bool
 }
@@ -80,7 +110,7 @@ type GetOptions struct {
 func (o GetOptions) params() []urlParam {
 	var p []urlParam
 	if o.IncludeDeleted {
-		p = append(p, urlParam{"include_deleted", "true"})
+		p = append(p, urlParam{queryparams.IncludeDeleted, "true"})
 	}
 	return p
 }

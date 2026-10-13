@@ -14,7 +14,6 @@ import (
 
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
-	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/treeutils"
@@ -101,8 +100,7 @@ func (co CommonOptions) Apply(cmd *cobra.Command) {
 const (
 	FlagNameAllData  string = "all" // fetch data from all users instead of just the current user
 	FlagUsageAllData string = "Requests that results include data from all users and groups instead of just yours.\n" +
-		"Ignored if you are not an admin.\n" +
-		"Implied by admin mode"
+		"Ignored if you are not an admin."
 	FlagNameLimit string = "limit" // limit the number of elements returned
 )
 
@@ -110,7 +108,7 @@ type QOBuilder interface {
 	// Install flags into the given set based on what options should be available to the user for this action.
 	Install(fs *pflag.FlagSet)
 	// QueryOptions composes a QO from the flagset
-	QueryOptions(fs *pflag.FlagSet) *types.QueryOptions
+	QueryOptions(fs *pflag.FlagSet) types.QueryOptions
 }
 
 var _ QOBuilder = QOOmit{}
@@ -131,27 +129,24 @@ func (o QOInclude) Install(fs *pflag.FlagSet) {
 		ft.IncludeDeleted.Register(fs)
 	}
 	if o.Everything || o.Limit {
-		fs.Int(FlagNameLimit, 0, "Limit the number of items to return")
+		fs.Int32(FlagNameLimit, 0, "Limit the number of items to return")
 	}
 }
 
-func (o QOInclude) QueryOptions(fs *pflag.FlagSet) *types.QueryOptions {
+func (o QOInclude) QueryOptions(fs *pflag.FlagSet) types.QueryOptions {
 	var err error
-	var qo = &types.QueryOptions{}
+	var qo = types.QueryOptions{}
 
 	if o.Everything || o.IncludeDeleted {
 		qo.IncludeDeleted, err = fs.GetBool(ft.IncludeDeleted.Name())
 		clilog.GetFlag(err)
 	}
 	if o.Everything || o.AllData {
-		qo.AdminMode = connection.AdminMode()
-		if !qo.AdminMode { // check for --all override
-			qo.AdminMode, err = fs.GetBool(FlagNameAllData)
-			clilog.GetFlag(err)
-		}
+		qo.All, err = fs.GetBool(FlagNameAllData)
+		clilog.GetFlag(err)
 	}
 	if o.Everything || o.Limit {
-		lim, err := fs.GetInt(FlagNameLimit)
+		lim, err := fs.GetInt32(FlagNameLimit)
 		clilog.GetFlag(err)
 		if lim > 0 {
 			qo.Limit = lim
@@ -184,13 +179,13 @@ func (o QOOmit) Install(fs *pflag.FlagSet) {
 		ft.IncludeDeleted.Register(fs)
 	}
 	if !o.Limit {
-		fs.Int(FlagNameLimit, 0, "Limit the number of items to return")
+		fs.Int32(FlagNameLimit, 0, "Limit the number of items to return")
 	}
 }
 
-func (o QOOmit) QueryOptions(fs *pflag.FlagSet) *types.QueryOptions {
+func (o QOOmit) QueryOptions(fs *pflag.FlagSet) types.QueryOptions {
 	var err error
-	var qo = &types.QueryOptions{}
+	var qo = types.QueryOptions{}
 	if o.Everything {
 		return qo
 	}
@@ -200,14 +195,11 @@ func (o QOOmit) QueryOptions(fs *pflag.FlagSet) *types.QueryOptions {
 		clilog.GetFlag(err)
 	}
 	if !o.AllData {
-		qo.AdminMode = connection.AdminMode()
-		if !qo.AdminMode { // check for --all override
-			qo.AdminMode, err = fs.GetBool(FlagNameAllData)
-			clilog.GetFlag(err)
-		}
+		qo.All, err = fs.GetBool(FlagNameAllData)
+		clilog.GetFlag(err)
 	}
 	if !o.Limit {
-		lim, err := fs.GetInt(FlagNameLimit)
+		lim, err := fs.GetInt32(FlagNameLimit)
 		clilog.GetFlag(err)
 		if lim > 0 {
 			qo.Limit = lim

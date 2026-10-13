@@ -28,7 +28,6 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/listitem"
-	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/phrases"
@@ -75,9 +74,7 @@ var cleanupTargets = []string{
 	"macros",
 	"resources",
 	"search_history",
-	"secrets",
 	"templates",
-	"tokens",
 	"user_preferences",
 }
 
@@ -94,12 +91,8 @@ func getTarget(target string) func() error {
 		return connection.Client.CleanupResources
 	case "search_history":
 		return connection.Client.CleanupSearchHistory
-	case "secrets":
-		return connection.Client.CleanupSecrets
 	case "templates":
 		return connection.Client.CleanupTemplates
-	case "tokens":
-		return connection.Client.CleanupTokens
 	case "user_preferences":
 		return connection.Client.CleanupUserPreferences
 	default:
@@ -117,7 +110,7 @@ func cleanup() action.Pair {
 			"Available targets:\n"+
 			"- all\n- "+
 			strings.Join(cleanupTargets, "\n- "),
-		func(fs *pflag.FlagSet) (string, tea.Cmd) {
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			// compact the list of items to clean so we don't make duplicate m
 			var (
 				m   = map[string]bool{}
@@ -132,12 +125,14 @@ func cleanup() action.Pair {
 				}
 			}
 			if all {
-				var out string
+				var results []scaffold.Result
 				if len(m) > 1 {
-					out = "\"all\" specified; other targets are redundant\n"
+					results = append(results, scaffold.Result{
+						Output:  "\"all\" specified; other targets are redundant",
+						Success: true,
+					})
 				}
-
-				return out + strings.Join(runCleanup(cleanupTargets), "\n"), nil
+				return append(results, runCleanup(cleanupTargets)...), nil
 			}
 
 			// validate all cleanups before calling *any*
@@ -150,18 +145,18 @@ func cleanup() action.Pair {
 				}
 			}
 			if len(invalid) > 0 {
-				return "unknown cleanup targets: " + strings.Join(invalid, ", "), nil
+				return []scaffold.Result{{
+					Output: "unknown cleanup targets: " + strings.Join(invalid, ", "),
+				}}, nil
 			}
 
-			return strings.Join(runCleanup(requested), "\n"), nil
+			return runCleanup(requested), nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Aliases:      []string{"clean", "tidy", "purge", "burninate"},
-				Usage:        "cleanup " + ft.VariadicArgs("target", true),
-				Example:      "cleanup macros secrets",
-				Requirements: annotations.Requirements{UserIsAdmin: true},
-			},
+			Aliases:      []string{"clean", "tidy", "purge", "burninate"},
+			Usage:        "cleanup " + ft.VariadicArgs("target", true),
+			Example:      "cleanup macros templates",
+			Requirements: annotations.Requirements{UserIsAdmin: true},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				if fs.NArg() < 1 {
 					return "you must specify at least one item to clean up or \"all\"", nil
@@ -172,19 +167,22 @@ func cleanup() action.Pair {
 }
 
 // helper function for cleanup.
-// msgs can contain a mix of success and error messages
-func runCleanup(targetsToRun []string) (msgs []string) {
+// runCleanup runs each target and returns a Result per target.
+// A Result is !Success if its target was invalid or errored.
+func runCleanup(targetsToRun []string) (results []scaffold.Result) {
 	for _, target := range targetsToRun {
 		f := getTarget(target)
 		if f == nil {
-			msgs = append(msgs, target+" is not a valid target")
+			results = append(results, scaffold.Result{Output: target + " is not a valid target"})
 			continue
 		}
 		if err := f(); err != nil {
-			msgs = append(msgs, "failed to clean up "+target+": "+err.Error())
+			results = append(results, scaffold.Result{
+				Output: "failed to clean up " + target + ": " + err.Error(),
+			})
 			continue
 		}
-		msgs = append(msgs, "successfully purged "+target)
+		results = append(results, scaffold.Result{Output: "successfully purged " + target, Success: true})
 	}
 	return
 }
@@ -195,21 +193,21 @@ func logLevel() action.Pair {
 		"Display the current server log level."+
 			"Use --set to change it.\n"+
 			"Valid levels are typically: OFF, ERROR, WARN, INFO, WEB ACCESS",
-		func(fs *pflag.FlagSet) (string, tea.Cmd) {
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			if level, err := fs.GetString("set"); err != nil {
 				clilog.GetFlag(err)
 			} else if level != "" { // set
 				if err := connection.Client.SetLogLevel(level); err != nil {
-					return err.Error(), nil
+					return []scaffold.Result{{Output: err.Error()}}, nil
 				}
-				return "log level set to " + level, nil
+				return []scaffold.Result{{Output: "log level set to " + level, Success: true}}, nil
 			}
 			// get
 			level, err := connection.Client.GetLogLevel()
 			if err != nil {
-				return err.Error(), nil
+				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
-			return "current log level: " + level, nil
+			return []scaffold.Result{{Output: "current log level: " + level, Success: true}}, nil
 		},
 		scaffold.BasicOptions{
 			CommonOptions: scaffold.CommonOptions{
@@ -227,24 +225,24 @@ func addIndexer() action.Pair {
 	return scaffold.NewBasicAction("add-indexer", "add an indexer to the system",
 		"Tells the webserver to connect to a new indexer. "+
 			"The indexer will be added to the list of indexers in the webserver's config file and persist in the future.",
-		func(fs *pflag.FlagSet) (string, tea.Cmd) {
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			dialstring := fs.Arg(0)
-			errors, err := connection.Client.AddIndexer(dialstring)
+			idxErrs, err := connection.Client.AddIndexer(dialstring)
 			if err != nil {
-				return err.Error(), nil
+				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
 			var sb strings.Builder
-			for k, v := range errors {
+			for k, v := range idxErrs {
 				sb.WriteString(k)
 				sb.WriteString(": ")
 				sb.WriteString(v)
 				sb.WriteString("\n")
 			}
 			out := strings.TrimRight(sb.String(), "\n")
-			if out == "" {
-				return "indexer added successfully", nil
+			if out != "" {
+				return []scaffold.Result{{Output: out}}, nil
 			}
-			return out, nil
+			return []scaffold.Result{{Output: "indexer added successfully", Success: true}}, nil
 		},
 		scaffold.BasicOptions{
 			CommonOptions: scaffold.CommonOptions{
@@ -263,27 +261,27 @@ func addIndexer() action.Pair {
 func backup() action.Pair {
 	return scaffold.NewBasicAction("backup", "backup the system",
 		"Download a backup of the Gravwell system to a file.",
-		func(fs *pflag.FlagSet) (string, tea.Cmd) {
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			// ! failing to get ANY flag is fatal for this error; we don't want to screw up a user's backup.
 
 			out := fs.Arg(0)
 			f, err := os.Create(out)
 			if err != nil {
-				return err.Error(), nil
+				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
 			defer f.Close()
 
 			ss, err := fs.GetBool("include-scheduled-searches")
 			if err != nil {
-				return clilog.GetFlag(err).Error(), nil
+				return []scaffold.Result{{Output: clilog.GetFlag(err).Error()}}, nil
 			}
 			omitSensitive, err := fs.GetBool("omit-sensitive")
 			if err != nil {
-				return clilog.GetFlag(err).Error(), nil
+				return []scaffold.Result{{Output: clilog.GetFlag(err).Error()}}, nil
 			}
 			pass, err := fs.GetString("encrypt")
 			if err != nil {
-				return clilog.GetFlag(err).Error(), nil
+				return []scaffold.Result{{Output: clilog.GetFlag(err).Error()}}, nil
 			}
 
 			cfg := types.BackupConfig{
@@ -301,10 +299,10 @@ func backup() action.Pair {
 				log.KV("encryption", logPass))
 
 			if err := connection.Client.BackupWithConfig(f, cfg); err != nil {
-				return err.Error(), nil
+				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
 			f.Sync()
-			return fmt.Sprintf("backup written to %s", out), nil
+			return []scaffold.Result{{Output: fmt.Sprintf("backup written to %s", out), Success: true}}, nil
 		},
 		scaffold.BasicOptions{
 			CommonOptions: scaffold.CommonOptions{
@@ -330,17 +328,17 @@ func backup() action.Pair {
 func restore() action.Pair {
 	return scaffold.NewBasicAction("restore", "restore the system from a backup",
 		"Restore the Gravwell system from a backup file.",
-		func(fs *pflag.FlagSet) (string, tea.Cmd) {
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			path := fs.Arg(0)
 			f, err := os.Open(path)
 			if err != nil {
-				return err.Error(), nil
+				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
 			defer f.Close()
 			if err := connection.Client.Restore(f); err != nil {
-				return err.Error(), nil
+				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
-			return fmt.Sprintf("successfully restored from %s", path), nil
+			return []scaffold.Result{{Output: fmt.Sprintf("successfully restored from %s", path), Success: true}}, nil
 		},
 		scaffold.BasicOptions{
 			CommonOptions: scaffold.CommonOptions{
@@ -359,74 +357,21 @@ func restore() action.Pair {
 		})
 }
 
-// Status displays if your account is an administrator and if you are currently in admin mode.
+// Status displays if your account is an administrator.
 // NOTE: this action is provided to both the `admin` nav (as `status`) and the `self` nav. Hence the export.
 func Status(use string) action.Pair {
-	return scaffold.NewBasicAction(use, "display your admin status or toggle admin mode", "Displays whether or not you are an admin.\n"+
-		"In interactive mode, -t can be used to toggle "+stylesheet.Cur.ErrorText.Render("admin mode")+" which will attach admin=true to future request.\n"+
-		"For the most part, this just implies --all in calls that support it, resulting in lists displaying results from all users.\n"+
-		"\n"+
-		"Exercise caution in admin mode, as it gives access to objects belonging to other users and makes it easy to break things.\n"+
-		"Admin mode does not persist between sessions and has no effect if invoked non-interactively.",
-		func(fs *pflag.FlagSet) (string, tea.Cmd) {
+	return scaffold.NewBasicAction(use, "display your admin status", "Displays whether or not you are an admin.",
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			isAdministrator, err := connection.Client.IsAdmin()
 			if err != nil {
-				return "failed to fetch administrator status: " + err.Error(), nil
+				return []scaffold.Result{{Output: fmt.Errorf("failed to fetch administrator status: %w", err).Error()}}, nil
 			}
-			var statusSB strings.Builder
 			if isAdministrator {
-				statusSB.WriteString("You are an administrator.\n")
-			} else {
-				statusSB.WriteString("You are not an administrator.\n")
+				return []scaffold.Result{{Output: "You are an administrator.\n", Success: true}}, nil
 			}
-			// if we are not spinning up a full, interactive shell, admin mode doesn't matter.
-			if !state.Interactive() && !state.DirectInvoked() {
-				return statusSB.String(), nil
-			}
-
-			{ // branch on toggle flag
-				t, err := fs.GetBool("toggle")
-				clilog.GetFlag(err)
-				if t {
-					return toggle(isAdministrator)
-				}
-			}
-
-			// attach admin mode to the output string
-			if inAdminMode := connection.AdminMode(); inAdminMode {
-				statusSB.WriteString("You are in admin mode.\n")
-				if isAdministrator {
-					statusSB.WriteString("Yet, you are somehow in admin mode.\n" +
-						"Admin mode will be ineffectual.\n")
-				}
-			} else {
-				statusSB.WriteString("You are not in admin mode.\n")
-			}
-			return statusSB.String(), nil
+			return []scaffold.Result{{Output: "You are not an administrator.\n", Success: true}}, nil
 		},
-		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage: use + " " + ft.Optional("--toggle"),
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.BoolP("toggle", "t", false, ft.InteractiveOnly()+" Toggle admin mode for this session.")
-					return fs
-				},
-			},
-		})
-}
-
-func toggle(isAdministrator bool) (string, tea.Cmd) {
-	if !isAdministrator {
-		return "Only administrators can toggle admin mode", nil
-	}
-	if !connection.Client.AdminMode() {
-		connection.Client.SetAdminMode()
-		return "You are now in admin mode", nil
-	}
-	connection.Client.ClearAdminMode()
-	return "You are no longer in admin mode", nil
-
+		scaffold.BasicOptions{Usage: use})
 }
 
 type userSearchStorage struct {
@@ -441,7 +386,7 @@ func listUserSearchStorage() action.Pair {
 			"This does not factor in other items related to this user that are stored on the system.",
 		userSearchStorage{},
 		func(addtlFlags *pflag.FlagSet, params scaffoldlist.DataParameters) ([]userSearchStorage, error) {
-			statuses, err := connection.Client.ListAllSearches(nil)
+			statuses, err := connection.Client.ListAllSearches(types.QueryOptions{})
 			if err != nil {
 				return nil, err
 			} else if len(statuses.Results) < 1 {
@@ -489,10 +434,8 @@ func listUserSearchStorage() action.Pair {
 			return storage, nil
 		},
 		nil, scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:          "search-storage",
-				Requirements: annotations.Requirements{UserIsAdmin: true},
-			},
+			Use:            "search-storage",
+			Requirements:   annotations.Requirements{UserIsAdmin: true},
 			DefaultColumns: []string{"Username", "UID", "Stored"},
 			EmptyMessage:   "There are no active searches currently storing data."},
 	)
@@ -543,37 +486,37 @@ func massChown() action.Pair {
 	return scaffold.NewBasicAction("mass-chown", "transfer all items to another user",
 		"Mass transfer all items owned by one user to another user.\n"+
 			"Please note that tokens and kits do not current support owner reassignment and will be skipped.",
-		func(fs *pflag.FlagSet) (output string, addtlCmds tea.Cmd) {
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			from, _ := fs.GetInt32("from")
 			to, _ := fs.GetInt32("to")
 			noFail, _ := fs.GetBool("no-fail")
-			// ensure we are in admin mode to ensure we get all data
-			if !connection.Client.AdminMode() {
-				connection.Client.SetAdminMode()
-				defer connection.Client.ClearAdminMode()
-			}
-			qo := &types.QueryOptions{
+			qo := types.QueryOptions{
 				Filters: []types.Filter{
 					{Key: "OwnerID", Operation: "=", Values: []any{from}},
 				},
 			}
 
-			var sb strings.Builder
+			var (
+				sb     strings.Builder
+				failed bool // true if any chown or fetch failed (only reachable past the first failure with --no-fail)
+			)
 
 			// saved queries
 			if lr, err := connection.Client.ListAllSavedQueries(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get saved queries: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateSavedQuery(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown saved query %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown saved query %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -584,17 +527,19 @@ func massChown() action.Pair {
 			// dashboards
 			if lr, err := connection.Client.ListAllDashboards(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get dashboards: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateDashboard(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown dashboard %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown dashboard %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -608,17 +553,19 @@ func massChown() action.Pair {
 			// extractions
 			if lr, err := connection.Client.ListAllExtractions(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get extractions: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateExtraction(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown extraction %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown extraction %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -629,17 +576,19 @@ func massChown() action.Pair {
 			// actionables
 			if lr, err := connection.Client.ListAllActionables(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get actionables: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateActionable(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown actionable %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown actionable %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -650,17 +599,19 @@ func massChown() action.Pair {
 			// playbooks
 			if lr, err := connection.Client.ListAllPlaybooks(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get playbooks: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdatePlaybook(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown playbook %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown playbook %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -671,17 +622,19 @@ func massChown() action.Pair {
 			// scheduled searches
 			if lr, err := connection.Client.ListAllScheduledSearches(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get scheduled searches: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateScheduledSearch(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown scheduled search %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown scheduled search %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -692,17 +645,19 @@ func massChown() action.Pair {
 			// scheduled scripts
 			if lr, err := connection.Client.ListAllScheduledScripts(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get scheduled scripts: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateScheduledScript(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown scheduled script %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown scheduled script %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -713,17 +668,19 @@ func massChown() action.Pair {
 			// files
 			if lr, err := connection.Client.ListAllFiles(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get files: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateFileMetadata(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown file %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown file %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -734,17 +691,19 @@ func massChown() action.Pair {
 			// templates
 			if lr, err := connection.Client.ListAllTemplates(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get templates: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateTemplate(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown template %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown template %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -755,17 +714,19 @@ func massChown() action.Pair {
 			// resources
 			if lr, err := connection.Client.ListAllResources(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get resources: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateResourceMetadata(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown resource %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown resource %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -776,17 +737,19 @@ func massChown() action.Pair {
 			// macros
 			if lr, err := connection.Client.ListAllMacros(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get macros: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateMacro(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown macro %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown macro %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -797,17 +760,19 @@ func massChown() action.Pair {
 			// flows
 			if lr, err := connection.Client.ListAllFlows(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get flows: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateFlow(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown flow %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown flow %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -818,17 +783,19 @@ func massChown() action.Pair {
 			// alerts
 			if lr, err := connection.Client.ListAllAlerts(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get alerts: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateAlert(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown alert %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown alert %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -840,17 +807,19 @@ func massChown() action.Pair {
 			// secrets // TODO test
 			if lr, err := connection.Client.ListAllSecrets(qo); err != nil {
 				clilog.Tee(clilog.ERROR, &sb, "failed to get secrets: "+err.Error()+"\n")
+				failed = true
 				if !noFail {
-					return sb.String(), nil
+					return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 				}
 			} else {
 				var success uint
 				for _, res := range lr.Results {
 					res.CommonFields.OwnerID = to
 					if _, err := connection.Client.UpdateSecret(res.ID, res.ToPatch()); err != nil {
-						fmt.Fprintf(&sb, "failed to chown secret %s: %v", res.ID, err)
+						fmt.Fprintf(&sb, "failed to chown secret %s: %v\n", res.ID, err)
+						failed = true
 						if !noFail {
-							return sb.String(), nil
+							return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
 						}
 					} else {
 						success += 1
@@ -861,7 +830,10 @@ func massChown() action.Pair {
 			// tokens
 			sb.WriteString(stylesheet.Italicize("NOTE: tokens do not support owner reassignment"))
 
-			return sb.String(), nil
+			if failed {
+				return []scaffold.Result{{Output: sbErr(&sb).Error()}}, nil
+			}
+			return []scaffold.Result{{Output: sb.String(), Success: true}}, nil
 		},
 		scaffold.BasicOptions{
 			CommonOptions: scaffold.CommonOptions{
@@ -904,6 +876,11 @@ func massChown() action.Pair {
 		})
 }
 
+// sbErr wraps the accumulated output of a multi-step operation as an error.
+func sbErr(sb *strings.Builder) error {
+	return errors.New(strings.TrimRight(sb.String(), "\n"))
+}
+
 func chownedString(out *strings.Builder, successes uint, noun string) {
 	if successes < 1 {
 		return
@@ -922,14 +899,9 @@ func chown() action.Pair {
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
 			from, _ := addtlFlags.GetInt32("from")
 
-			// ensure we are in admin mode to ensure we get all data
-			if !connection.Client.AdminMode() {
-				connection.Client.SetAdminMode()
-				defer connection.Client.ClearAdminMode()
-			}
 			// fetch ALL items owned by the FROM user
 			data := make([]multiselectlist.SelectableItem[string], 0)
-			qo := &types.QueryOptions{
+			qo := types.QueryOptions{
 				Filters: []types.Filter{
 					{Key: "OwnerID", Operation: "=", Values: []any{from}},
 				},

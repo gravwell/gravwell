@@ -1,5 +1,5 @@
 /*************************************************************************
- * Copyright 2021 Gravwell, Inc. All rights reserved.
+ * Copyright 2026 Gravwell, Inc. All rights reserved.
  * Contact: <legal@gravwell.io>
  *
  * This software may be modified and distributed under the terms of the
@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 
 	"encoding/hex"
+
+	"github.com/gravwell/gravwell/v4/client/agentpack"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/client/types/kits"
 )
@@ -328,6 +330,77 @@ func readTemplate(dir, id string) (x kits.PackedUserTemplate, err error) {
 }
 
 /**************************************************************************
+ * Agents
+ **************************************************************************/
+
+// Agents are unpacked as a directory tree per agent under agent/<id>/: the
+// metadata, each node and its prompt, and the images all in their own files
+// (see agentpack for the layout), so a kit's agents can be edited and diffed
+// piece by piece. gaftool reads and writes the same tree.
+func writeAgent(dir string, id string, x kits.PackedAgent) error {
+	a := x.Unpackage(0, nil)
+	a.ID = id
+	return agentpack.WriteTree(filepath.Join(dir, "agent", id), &a)
+}
+
+func readAgent(dir, id string) (x kits.PackedAgent, err error) {
+	a, err := agentpack.ReadTree(filepath.Join(dir, "agent", id), false)
+	if err != nil {
+		return
+	}
+	if err = agentpack.CheckAgent(a); err != nil {
+		return
+	}
+	x = kits.PackAgent(*a)
+	x.ID = id
+	return
+}
+
+/**************************************************************************
+ * Agent Skills
+ **************************************************************************/
+
+// Skills split like playbooks: the markdown body in its own file next to the
+// metadata, so it can be edited as markdown.
+func writeAgentSkill(dir string, id string, x kits.PackedAgentSkill) error {
+	p := filepath.Join(dir, "skill")
+	if err := os.MkdirAll(p, 0755); err != nil {
+		return err
+	}
+	bodyPath := filepath.Join(p, fmt.Sprintf("%v.body", id))
+	metaPath := filepath.Join(p, fmt.Sprintf("%v.meta", id))
+	if err := os.WriteFile(bodyPath, []byte(x.Body), 0644); err != nil {
+		return err
+	}
+	x.Body = ``
+	mb, err := json.MarshalIndent(x, "", "	")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(metaPath, mb, 0644)
+}
+
+func readAgentSkill(dir, id string) (x kits.PackedAgentSkill, err error) {
+	p := filepath.Join(dir, "skill")
+	bodyPath := filepath.Join(p, fmt.Sprintf("%v.body", id))
+	metaPath := filepath.Join(p, fmt.Sprintf("%v.meta", id))
+	var bts []byte
+	if bts, err = os.ReadFile(metaPath); err != nil {
+		return
+	}
+	if err = json.Unmarshal(bts, &x); err != nil {
+		return
+	}
+	bts, err = os.ReadFile(bodyPath)
+	if err == nil {
+		x.Body = string(bts)
+	} else if os.IsNotExist(err) {
+		err = nil
+	}
+	return
+}
+
+/**************************************************************************
  * Playbooks
  **************************************************************************/
 
@@ -393,11 +466,15 @@ func writeScheduledSearch(dir string, id string, x kits.PackedScheduledSearch) e
 
 	// Now drop files
 	metaPath := filepath.Join(p, fmt.Sprintf("%v.meta", id))
-	searchPath := filepath.Join(p, fmt.Sprintf("%v.search", id))
-	if err := os.WriteFile(searchPath, []byte(x.SearchString), 0644); err != nil {
-		return err
+	// Only a query_string search has any text to break out into a sibling file.
+	// A saved_query search carries its ID in the metadata and nothing else.
+	if x.Search.Kind == types.SearchableKindQueryString {
+		searchPath := filepath.Join(p, fmt.Sprintf("%v.search", id))
+		if err := os.WriteFile(searchPath, []byte(x.Search.QueryString), 0644); err != nil {
+			return err
+		}
+		x.Search.QueryString = ""
 	}
-	x.SearchString = ``
 	mb, err := json.MarshalIndent(x, "", "	")
 	if err != nil {
 		return err
@@ -408,7 +485,6 @@ func writeScheduledSearch(dir string, id string, x kits.PackedScheduledSearch) e
 func readScheduledSearch(dir, id string) (x kits.PackedScheduledSearch, err error) {
 	p := filepath.Join(dir, "scheduled")
 	metaPath := filepath.Join(p, fmt.Sprintf("%v.meta", id))
-	searchPath := filepath.Join(p, fmt.Sprintf("%v.search", id))
 	// Read the metadata file first
 	var bts []byte
 	bts, err = os.ReadFile(metaPath)
@@ -418,11 +494,15 @@ func readScheduledSearch(dir, id string) (x kits.PackedScheduledSearch, err erro
 	if err = json.Unmarshal(bts, &x); err != nil {
 		return
 	}
-	bts, err = os.ReadFile(searchPath)
-	if err != nil {
-		return
+	// Only a query_string search has its text broken out into a sibling file.
+	if x.Search.Kind == types.SearchableKindQueryString {
+		searchPath := filepath.Join(p, fmt.Sprintf("%s.search", id))
+		bts, err = os.ReadFile(searchPath)
+		if err != nil {
+			return
+		}
+		x.Search.QueryString = string(bts)
 	}
-	x.SearchString = string(bts)
 	return
 }
 

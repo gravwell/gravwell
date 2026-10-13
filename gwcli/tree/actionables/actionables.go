@@ -63,7 +63,7 @@ func listAction() action.Pair {
 		"List actionables available to your user.",
 		types.Actionable{},
 		func(fs *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.Actionable, error) {
-			lr, err := connection.Client.ListActionables(params.QueryOpts)
+			lr, err := connection.Client.ListActionables(params.QueryOptions)
 			if err != nil {
 				return nil, err
 			}
@@ -90,24 +90,24 @@ func get() action.Pair {
 	return scaffold.NewBasicAction("get", "view actionables as JSON",
 		"Display the JSON description of one or many actionables."+
 			"These descriptions can be used to export/import actionables via "+stylesheet.Cur.Action.Render("create")+".",
-		func(fs *pflag.FlagSet) (output string, addtlCmds tea.Cmd) {
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			var sb strings.Builder
 			for _, ID := range fs.Args() {
 				a, err := connection.Client.GetActionable(ID)
 				if err != nil {
 					if phrases.IsNotFoundErr(err) {
-						return ID + " is not a known actionable ID", nil
+						return []scaffold.Result{{Output: (phrases.ErrUnknownIdentifier(ID, "actionable ID")).Error()}}, nil
 					}
-					return err.Error(), nil
+					return []scaffold.Result{{Output: err.Error()}}, nil
 				}
 				b, err := json.Marshal(a.Contents)
 				if err != nil {
-					return err.Error(), nil
+					return []scaffold.Result{{Output: err.Error()}}, nil
 				}
 				sb.WriteString(string(b))
 				sb.WriteString("\n")
 			}
-			return sb.String(), nil
+			return []scaffold.Result{{Output: sb.String(), Success: true}}, nil
 		},
 		scaffold.BasicOptions{
 			CommonOptions: scaffold.CommonOptions{
@@ -176,8 +176,8 @@ func create() action.Pair {
 func jsonAction() action.Pair {
 	return scaffold.NewBasicAction("json", "display actionable JSON schema",
 		"Print the JSON schema expected for creating Actionables via the cli.",
-		func(fs *pflag.FlagSet) (output string, addtlCmds tea.Cmd) {
-			return `{
+		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
+			return []scaffold.Result{{Success: true, Output: `{
   "MenuLabel": "My Actionable",
   "Actions": [
     {
@@ -211,7 +211,7 @@ func jsonAction() action.Pair {
       "Disabled": false
     }
   ]
-}`, nil
+}`}}, nil
 		},
 		scaffold.BasicOptions{},
 	)
@@ -223,7 +223,9 @@ func replace() action.Pair {
 		"Replace the JSON content (viewable via "+stylesheet.Cur.Action.Render("get")+") of an actionable, changing its operation/definition",
 		"actionable ID",
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListActionables(&types.QueryOptions{AdminMode: connection.AdminMode()})
+			all, err := addtlFlags.GetBool(scaffold.FlagNameAllData)
+			clilog.GetFlag(err)
+			lr, err := connection.Client.ListActionables(types.QueryOptions{All: all})
 			if err != nil {
 				return nil, err
 			}
@@ -267,16 +269,15 @@ func replace() action.Pair {
 			}, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "replace",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					ft.Path.Register(fs, "", "local file to replace the remote file")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ActionableRead, types.ActionableWrite},
-				},
+			Use: "replace",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				ft.Path.Register(fs, "", "local file to replace the remote file")
+				fs.Bool(scaffold.FlagNameAllData, false, scaffold.FlagUsageAllData)
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ActionableRead, types.ActionableWrite},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				pth, err := fs.GetString(ft.Path.Name())
@@ -301,8 +302,11 @@ func edit() action.Pair {
 		SelectSub: func(ID string) (types.Actionable, error) {
 			return connection.Client.GetActionable(ID)
 		},
+		// scaffoldedit's FetchSub has no access to per-invocation flags, so this always fetches the
+		// caller's own actionables. An admin can still edit another user's actionable directly by
+		// ID; GetActionable (via SelectSub) is not scoped to the caller.
 		FetchSub: func() ([]types.Actionable, error) {
-			lr, err := connection.Client.ListActionables(&types.QueryOptions{AdminMode: connection.AdminMode()})
+			lr, err := connection.Client.ListActionables(types.QueryOptions{})
 			if err != nil {
 				return nil, err
 			}
@@ -361,7 +365,7 @@ func delete() action.Pair {
 			return connection.Client.DeleteActionable(id)
 		},
 		func(param scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListActionables(param.QueryOpts)
+			lr, err := connection.Client.ListActionables(param.QueryOptions)
 			if err != nil {
 				return nil, err
 			}
