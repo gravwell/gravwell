@@ -110,12 +110,12 @@ func fetchActiveSearchesForMSL(details bool) ([]multiselectlist.SelectableItem[s
 	}
 	items := make([]multiselectlist.SelectableItem[string], len(lsd))
 	for i, s := range lsd {
+		// the search list does not carry the error text or item count; GetSearch has them
 		var secondLine strings.Builder
-		if s.Error != "" {
-			secondLine.WriteString("error: ")
-			secondLine.WriteString(stylesheet.Cur.ErrorText.Render(s.Error))
+		if s.State.Status == types.SearchStatusError {
+			secondLine.WriteString(stylesheet.Cur.ErrorText.Render(string(s.State.Status)))
 		} else {
-			fmt.Fprintf(&secondLine, "duration: %s | item count: %v", s.Duration, s.ItemCount)
+			fmt.Fprintf(&secondLine, "status: %s | duration: %s", s.State.Status, s.Duration)
 		}
 		items[i] = &listitem.Generic{
 			ID_:        s.ID,
@@ -161,8 +161,8 @@ func info() action.Pair {
 
 func listAction() action.Pair {
 	return scaffoldlist.NewListAction("list active queries", "List all current queries.",
-		types.SearchInfo{},
-		func(addtlFlags *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.SearchInfo, error) {
+		types.SearchSummary{},
+		func(addtlFlags *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.SearchSummary, error) {
 			if params.QueryOptions.All {
 				return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListAllSearches)
 			}
@@ -179,7 +179,6 @@ func listAction() action.Pair {
 				"CommonFields.Owner.Username",
 				"UserQuery",
 				"State.Status",
-				"Webserver",
 				"AttachedClients",
 			},
 			QueryOptionsFlags: scaffold.QOOmit{IncludeDeleted: true},

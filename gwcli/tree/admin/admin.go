@@ -391,10 +391,17 @@ func listUserSearchStorage() action.Pair {
 			} else if len(statuses) < 1 {
 				return nil, nil
 			}
+			// the search list does not carry storage sizes, so fetch each search
 			storageMap := map[int32]int64{}
 			for _, s := range statuses {
-				if s.StoredData > 0 {
-					storageMap[s.OwnerID] += s.StoredData // starts as bytes
+				si, err := connection.Client.GetSearch(s.ID)
+				if err != nil {
+					// the search may have been deleted since we listed it
+					clilog.Writer.Warn("failed to fetch search", log.KV("id", s.ID), log.KVErr(err))
+					continue
+				}
+				if si.StoredData > 0 {
+					storageMap[si.OwnerID] += si.StoredData // starts as bytes
 				}
 			}
 			if len(storageMap) < 1 {

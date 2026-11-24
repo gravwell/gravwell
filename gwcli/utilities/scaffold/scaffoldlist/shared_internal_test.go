@@ -83,6 +83,32 @@ func Test_initOutFile(t *testing.T) {
 	})
 }
 
+// SearchInfo embeds SearchSummary, which embeds CommonFields; neither prefix
+// should show up in the default column aliases.
+func TestSearchSummaryPrefixCloaked(t *testing.T) {
+	if err := clilog.Init(path.Join(t.TempDir(), "dev.log"), "debug"); err != nil {
+		t.Fatal("failed to spawn logger:", err)
+	}
+	pair := NewListAction("test", "test", types.SearchInfo{},
+		func(fs *pflag.FlagSet, _ DataParameters) ([]types.SearchInfo, error) {
+			return nil, nil
+		}, nil, Options{})
+	la, ok := pair.Model.(*ListAction[types.SearchInfo])
+	if !ok {
+		t.Fatal("failed to cast actor")
+	}
+	for alias, dq := range map[string]string{
+		"ID":          "SearchSummary.CommonFields.ID",
+		"UserQuery":   "SearchSummary.UserQuery",
+		"ItemCount":   "ItemCount",
+		"ResultsKind": "ResultsKind",
+	} {
+		if got := la.aliasToDQ[alias]; got != dq {
+			t.Error("bad DQ for alias "+alias, testsupport.ExpectedActual(dq, got))
+		}
+	}
+}
+
 // Tests that NewListAction
 func TestInvertedMaps(t *testing.T) {
 	// spin up the logger
