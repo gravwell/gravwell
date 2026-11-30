@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/gravwell/gravwell/v3/ingest"
@@ -67,18 +68,31 @@ type AFHRequest struct {
 	Records   []record `json:"records"`
 }
 
-func (kr AFHRequest) TS() time.Time {
+// TS returns the time the request says it was generated at. It has to be after the unix epoch, within the
+// future limit we hold the HEC time field to, and inside of the timestamp window. Anything else gets NOW, with
+// the provided value handed back in orig so it can be kept on the entries. A zero timestamp is a missing one.
+func (kr AFHRequest) TS(w timegrinder.TimestampWindow) (ts time.Time, orig string) {
 	if kr.Timestamp == 0 {
-		return time.Now().UTC()
+		ts = time.Now().UTC()
+		return
 	}
-	return time.UnixMilli(kr.Timestamp)
+	ts = time.UnixMilli(kr.Timestamp)
+	if kr.Timestamp <= 0 || !w.Valid(ts) || ts.After(time.Now().Add(hecFutureLimit(w))) {
+		ts = time.Now().UTC()
+		orig = strconv.FormatInt(kr.Timestamp, 10)
+	}
+	return
 }
 
 type record struct {
 	Data []byte `json:"data"`
 }
 
-func handleAFH(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader) {
+type afhHandler struct {
+	timeWindow timegrinder.TimestampWindow // applied to the request timestamp, the timegrinder has its own copy
+}
+
+func (ah *afhHandler) handle(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader) {
 	ip := requestIP(r)
 	bodyReadLimit := int64(maxBody + 256)
 	lr := io.LimitedReader{R: rdr, N: bodyReadLimit}
@@ -110,7 +124,16 @@ func handleAFH(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Requ
 		sendAFHError(w, http.StatusBadRequest, kr.RequestId, errors.New("empty records"))
 		return
 	}
-	reqTS := entry.FromStandard(kr.TS())
+	// the request timestamp is the fallback for every record, ignoring timestamps means NOW for everything
+	var reqTS entry.Timestamp
+	var orig string
+	if cfg.ignoreTs {
+		reqTS = entry.Now()
+	} else {
+		var ts time.Time
+		ts, orig = kr.TS(ah.timeWindow)
+		reqTS = entry.FromStandard(ts)
+	}
 	batch = make([]*entry.Entry, 0, len(kr.Records))
 	for _, r := range kr.Records {
 		e := &entry.Entry{
@@ -119,10 +142,14 @@ func handleAFH(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Requ
 			Tag:  cfg.tag,
 			Data: r.Data,
 		}
-		if cfg.tg != nil {
-			if hts, ok, err := cfg.tg.Extract(r.Data); err == nil && ok {
-				e.TS = entry.FromStandard(hts)
-			}
+		hts, ok, rejected, err := cfg.extractTS(r.Data)
+		if err == nil && ok {
+			e.TS = entry.FromStandard(hts)
+		}
+		if rejected != `` {
+			e.AddEnumeratedValueEx(hecOriginalTimestampEV, rejected) // the record timestamp, same name as HEC
+		} else if orig != `` && !ok {
+			e.AddEnumeratedValueEx(hecOriginalTimestampEV, orig) // the request timestamp that the entry needed
 		}
 		batch = append(batch, e)
 	}
@@ -167,9 +194,15 @@ func sendAFHOk(w http.ResponseWriter, id string) {
 
 func includeAFHListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType, lgr *log.Logger) (err error) {
 	for k, v := range cfg.AFHListener {
+		ah := &afhHandler{}
+		if ah.timeWindow, err = cfg.GlobalTimestampWindow(); err != nil {
+			return fmt.Errorf("TimestampWindow is invalid %w", err)
+		}
 		hcfg := routeHandler{
-			handler:    handleAFH,
+			handler:    ah.handle,
 			debugPosts: v.Debug_Posts,
+			maxFuture:  hecFutureLimit(ah.timeWindow), // record timestamps get the same bounds as the request timestamp
+			minTime:    hecMinTime,
 		}
 		if hcfg.tag, err = igst.NegotiateTag(v.Tag_Name); err != nil {
 			return fmt.Errorf("failed to pull tag %s %w", v.Tag_Name, err)
@@ -177,8 +210,16 @@ func includeAFHListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType, l
 		if v.Ignore_Timestamps {
 			hcfg.ignoreTs = true
 		} else {
-			if hcfg.tg, err = timegrinder.New(timegrinder.Config{}); err != nil {
-				return fmt.Errorf("Failed to create timegrinder %w", err)
+			newTG := func(w timegrinder.TimestampWindow) (tg *timegrinder.TimeGrinder, err error) {
+				if tg, err = timegrinder.New(timegrinder.Config{TSWindow: w}); err != nil {
+					return nil, fmt.Errorf("Failed to create timegrinder %w", err)
+				} else if err = cfg.TimeFormat.LoadFormats(tg); err != nil {
+					return nil, fmt.Errorf("failed to load custom time formats %w", err)
+				}
+				return
+			}
+			if err = hcfg.setTimegrinders(ah.timeWindow, newTG); err != nil {
+				return err
 			}
 		}
 
@@ -192,7 +233,7 @@ func includeAFHListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType, l
 			hcfg.handler = newDebugLoggingHandler(hcfg.handler, DefaultDebugLogger).Handle
 			hcfg.auth = newDebugLoggingAuther(hcfg.auth, DefaultDebugLogger)
 		}
-		if hnd.addHandler(http.MethodPost, v.URL, hcfg); err != nil {
+		if err = hnd.addHandler(http.MethodPost, v.URL, hcfg); err != nil {
 			return fmt.Errorf("failed to add handler for %q %w", v.URL, err)
 		}
 		debugout("AFH Handler URL %s handling %s\n", v.URL, v.Tag_Name)

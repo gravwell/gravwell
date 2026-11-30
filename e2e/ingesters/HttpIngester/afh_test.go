@@ -75,11 +75,17 @@ type response struct {
 
 func SendAFHRecords(t *testing.T, endpoint string, ts time.Time, records []string) {
 	t.Helper()
+	sendAFHTo(t, endpoint+"/amazon/ingest", "token", ts.UnixMilli(), records)
+}
+
+// sendAFHTo posts records to a Firehose URL with the request timestamp in milliseconds as given, 0 leaves it unset.
+func sendAFHTo(t *testing.T, url, token string, ms int64, records []string) {
+	t.Helper()
 
 	rid := fmt.Sprintf("%d", rand.Int())
 	data := request{
 		RequestId: rid,
-		Timestamp: ts.UnixMilli(),
+		Timestamp: ms,
 		Records:   make([]record, 0, len(records)),
 	}
 	for _, r := range records {
@@ -90,11 +96,11 @@ func SendAFHRecords(t *testing.T, endpoint string, ts time.Time, records []strin
 		t.Fatal(err)
 	}
 
-	req, err := http.NewRequest("POST", endpoint+"/amazon/ingest", bytes.NewReader(body))
+	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("X-Amz-Firehose-Access-Key", "token")
+	req.Header.Set("X-Amz-Firehose-Access-Key", token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

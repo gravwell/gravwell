@@ -53,6 +53,7 @@ type hecHandler struct {
 	rawLineBreaker string
 	maxSize        uint
 	timeWindow     timegrinder.TimestampWindow
+	maxFuture      time.Duration // how far past now a provided timestamp may be, 0 is no limit, see hecFutureLimit
 }
 
 type hecEvent struct {
@@ -65,45 +66,88 @@ type hecEvent struct {
 	Index      string                 `json:"index,omitempty"`
 }
 
-type custTime time.Time
+// custTime is the "time" field of a HEC event.
+// raw is the provided value, orig is set to it when the value was not used and ts was set to NOW.
+type custTime struct {
+	ts   time.Time
+	raw  string
+	orig string
+}
+
+const (
+	// hecOriginalTimestampEV is the enumerated value that holds the provided "time" value when we did not use it.
+	hecOriginalTimestampEV = `original_timestamp`
+	// hecMaxOriginalTimestamp is the most we will keep of a provided "time" value, a real timestamp is far shorter.
+	hecMaxOriginalTimestamp = 64
+)
+
+// The time field parser uses NOW for anything at or before hecMinTime or after hecMaxParsed.
+// The handler then holds what it parsed to hecFutureLimit, which moves with the current time.
+var (
+	hecMinTime   = time.Unix(0, 0).UTC()
+	hecMaxParsed = time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
+)
+
+// hecMaxFuture is how far past now a provided timestamp may be, unless the timestamp window allows more.
+const hecMaxFuture = 24 * time.Hour
+
+func hecFutureLimit(w timegrinder.TimestampWindow) time.Duration {
+	return max(hecMaxFuture, w.MaxFutureDelta)
+}
+
+// override sets the timestamp to NOW and keeps the value that we were handed.
+func (c *custTime) override() {
+	c.ts, c.orig = time.Now(), c.raw
+}
 
 func (c *custTime) UnmarshalJSON(v []byte) (err error) {
-	var f float64
 	raw := bytes.Trim(v, `" `)
 	//trim quotes if they are there
 	if len(raw) == 0 {
 		return //missing, so just bail
 	}
+	c.raw = string(raw[:min(len(raw), hecMaxOriginalTimestamp)])
 	//attempt to parse as a float for the default type
-	if f, err = strconv.ParseFloat(string(raw), 64); err == nil {
-		if f > 1e13 { //microseconds
+	//a value too large for a float64 comes back as an infinity with a range error, treat it like any other number
+	if f, perr := strconv.ParseFloat(string(raw), 64); perr == nil || errors.Is(perr, strconv.ErrRange) {
+		if f > 1e16 { //nanoseconds
+			// under 1e18 (2001-09-09) it could as well be microseconds far in the future, neither is believable
+			if f < 1e18 {
+				c.override()
+				return
+			}
+			f = f / float64(1000000000)
+		} else if f > 1e13 { //microseconds
 			//did some asshole ship microseconds?
 			f = f / float64(1000000)
 		} else if f > 1e10 { //milliseconds
 			//assume its in milliseconds
 			f = f / float64(1000)
-		} else if f < 0 {
-			err = errors.New("invalid timestamp value")
+		}
+		// zero, negative, some other dumb low value, or too far out to even convert: just use NOW
+		// sources do throw zero, which is almost never what people want
+		// negated so that NaN, which compares false against everything, lands here too
+		if !(f >= 1000.0 && f <= float64(hecMaxParsed.Unix())) {
+			c.override()
 			return
-		} else if f < 1000.0 {
-			// if we get a zero or other equally dumb low value just use NOW
-			// we have seen some sources freak out and throw zero or something close to it which is almost never what people want
-			// when we see this, just use NOW
-			*c = custTime(time.Now())
-			return
-
 		}
 		//all good, create our timestamp
 		sec, dec := math.Modf(f)
-		*c = custTime(time.Unix(int64(sec), int64(dec*(1e9))))
+		c.ts = time.Unix(int64(sec), int64(dec*(1e9)))
 		return
 	}
 
 	//couldn't parse as a float, try the standard JSON timestamp format
 	var ts time.Time
-	if err = ts.UnmarshalJSON(v); err == nil {
-		*c = custTime(ts)
+	if err = ts.UnmarshalJSON(v); err != nil || ts.IsZero() {
+		return //either it is garbage or nothing is set, which we treat as missing
 	}
+	if !ts.After(hecMinTime) || ts.After(hecMaxParsed) {
+		// at or before the unix epoch is not a real event time, use NOW
+		c.override()
+		return
+	}
+	c.ts = ts
 	return
 }
 
@@ -228,20 +272,27 @@ loop:
 		if hev.empty() {
 			continue
 		}
-		//handle timestamps
+		//handle timestamps, orig is a provided timestamp that we did not use
+		var orig string
 		if cfg.ignoreTs {
 			ts = entry.Now()
 		} else {
 			//try to deal with missing timestamps and other garbage
-			if time.Time(hev.TS).IsZero() {
+			if hev.TS.ts.IsZero() {
 				//attempt to derive out of the payload if there is one
-				if extracted, ok, err := cfg.tg.Extract(hev.Event.Bytes()); err != nil || !ok {
+				extracted, ok, rejected, err := cfg.extractTS(hev.Event.Bytes())
+				if err != nil || !ok {
 					ts = entry.Now()
 				} else {
 					ts = entry.FromStandard(extracted)
 				}
+				orig = rejected
 			} else {
-				ts = entry.FromStandard(hh.timeWindow.Override(time.Time(hev.TS)))
+				if (hh.maxFuture != 0 && hev.TS.ts.After(time.Now().Add(hh.maxFuture))) || !hh.timeWindow.Valid(hev.TS.ts) {
+					hev.TS.override() //too far in the future, or outside of the timestamp window
+				}
+				ts = entry.FromStandard(hev.TS.ts)
+				orig = hev.TS.orig
 			}
 		}
 
@@ -259,6 +310,10 @@ loop:
 		}
 		cfg.paramAttacher.attach(&e)
 
+		if orig != `` {
+			//we were handed a timestamp that we could not use, keep what it was on the entry
+			e.AddEnumeratedValueEx(hecOriginalTimestampEV, orig)
+		}
 		if hev.Host != `` {
 			e.AddEnumeratedValueEx(`host`, hev.Host)
 		}
@@ -543,7 +598,7 @@ func (hev hecEvent) empty() bool {
 		return false
 	} else if len(hev.Host) > 0 || len(hev.Source) > 0 || len(hev.Sourcetype) > 0 || len(hev.Index) > 0 {
 		return false
-	} else if !time.Time(hev.TS).IsZero() {
+	} else if !hev.TS.ts.IsZero() {
 		return false
 	}
 	return true
