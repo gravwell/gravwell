@@ -234,6 +234,7 @@ func includeHecListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType) (
 		if hh.timeWindow, err = cfg.GlobalTimestampWindow(); err != nil {
 			return fmt.Errorf("TimestampWindow is invalid %w", err)
 		}
+		hh.bounds = configTSBounds(cfg.Timestamp_Max_Past_Delta, cfg.Timestamp_Max_Future_Delta, hh.timeWindow)
 		if hh.auth, err = newHecAuth(v, igst); err != nil {
 			return fmt.Errorf("HEC authentication error %w", err)
 		}
@@ -251,6 +252,8 @@ func includeHecListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType) (
 			paramAttacher: getAttacher(v.Attach_URL_Parameter),
 			auth:          a,
 			debugPosts:    v.Debug_Posts,
+			bounds:        hh.bounds, // the event and raw payloads get the same bounds as the time field
+			rejects:       &tsRejectLog{listener: k},
 		}
 
 		if hcfg.tag, err = igst.NegotiateTag(v.Tag_Name); err != nil {
@@ -264,15 +267,21 @@ func includeHecListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType) (
 			if err != nil {
 				return fmt.Errorf("Failed to get global timestamp window %w", err)
 			}
-			if hcfg.tg, err = timegrinder.New(timegrinder.Config{TSWindow: window}); err != nil {
-				return fmt.Errorf("Failed to create timegrinder %w", err)
-			} else if err = cfg.TimeFormat.LoadFormats(hcfg.tg); err != nil {
-				return fmt.Errorf("failed to load custom time formats %w", err)
-			}
-			if v.Timestamp_Format_Override != `` {
-				if err = hcfg.tg.SetFormatOverride(v.Timestamp_Format_Override); err != nil {
-					return fmt.Errorf("Failed to set override timestamp %w", err)
+			newTG := func(w timegrinder.TimestampWindow) (tg *timegrinder.TimeGrinder, err error) {
+				if tg, err = timegrinder.New(timegrinder.Config{TSWindow: w}); err != nil {
+					return nil, fmt.Errorf("Failed to create timegrinder %w", err)
+				} else if err = cfg.TimeFormat.LoadFormats(tg); err != nil {
+					return nil, fmt.Errorf("failed to load custom time formats %w", err)
 				}
+				if v.Timestamp_Format_Override != `` {
+					if err = tg.SetFormatOverride(v.Timestamp_Format_Override); err != nil {
+						return nil, fmt.Errorf("Failed to set override timestamp %w", err)
+					}
+				}
+				return
+			}
+			if err = hcfg.setTimegrinders(hh.bounds.grinderWindow(window), newTG); err != nil {
+				return err
 			}
 		}
 
