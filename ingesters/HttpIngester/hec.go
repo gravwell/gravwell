@@ -118,6 +118,65 @@ func newTSBounds(w timegrinder.TimestampWindow) tsBounds {
 	return tsBounds{maxPast: hecPastLimit(w), maxFuture: hecFutureLimit(w), epochFloor: true}
 }
 
+// configTSBounds is newTSBounds for the configured deltas, a delta set explicitly to 0 turns that limit off.
+func configTSBounds(past, future string, w timegrinder.TimestampWindow) tsBounds {
+	b := newTSBounds(w)
+	if explicitZero(past) {
+		b.maxPast = 0
+	}
+	if explicitZero(future) {
+		b.maxFuture = 0
+	}
+	return b
+}
+
+func explicitZero(v string) bool {
+	if v = strings.TrimSpace(v); v == `` {
+		return false
+	}
+	d, err := time.ParseDuration(v)
+	return err == nil && d == 0
+}
+
+// grinderWindow is the window for a route timegrinder, the bounds narrowed by w, so that the grinder skips over
+// timestamps the bounds would reject and can find a later one in the same data.
+func (b tsBounds) grinderWindow(w timegrinder.TimestampWindow) timegrinder.TimestampWindow {
+	g := timegrinder.TimestampWindow{MaxPastDelta: b.maxPast, MaxFutureDelta: b.maxFuture}
+	if w.MaxPastDelta != 0 && (g.MaxPastDelta == 0 || w.MaxPastDelta < g.MaxPastDelta) {
+		g.MaxPastDelta = w.MaxPastDelta
+	}
+	if w.MaxFutureDelta != 0 && (g.MaxFutureDelta == 0 || w.MaxFutureDelta < g.MaxFutureDelta) {
+		g.MaxFutureDelta = w.MaxFutureDelta
+	}
+	return g
+}
+
+// tsRejectLog warns at most once a minute that a listener replaced timestamps with the arrival time.
+type tsRejectLog struct {
+	sync.Mutex
+	listener string
+	last     time.Time
+	count    uint64
+}
+
+// note counts a replaced timestamp, orig is the value we were handed.
+func (l *tsRejectLog) note(lg *log.Logger, orig string) {
+	if l == nil || lg == nil {
+		return
+	}
+	l.Lock()
+	l.count++
+	if time.Since(l.last) < time.Minute {
+		l.Unlock()
+		return
+	}
+	n := l.count
+	l.count, l.last = 0, time.Now()
+	l.Unlock()
+	lg.Warn("replaced timestamps outside of the allowed range with the arrival time",
+		log.KV("listener", l.listener), log.KV("count", n), log.KV("last-original", orig))
+}
+
 func (b tsBounds) valid(ts time.Time) bool {
 	now := time.Now()
 	return (!b.epochFloor || ts.After(hecMinTime)) &&
@@ -343,6 +402,7 @@ loop:
 		if orig != `` {
 			//we were handed a timestamp that we could not use, keep what it was on the entry
 			e.AddEnumeratedValueEx(hecOriginalTimestampEV, orig)
+			cfg.rejects.note(h.lgr, orig)
 		}
 		if hev.Host != `` {
 			e.AddEnumeratedValueEx(`host`, hev.Host)

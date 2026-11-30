@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gravwell/gravwell/v3/ingest/entry"
+	"github.com/gravwell/gravwell/v3/ingest/log"
 	"github.com/gravwell/gravwell/v3/ingest/processors"
 	"github.com/gravwell/gravwell/v3/timegrinder"
 	"github.com/stretchr/testify/require"
@@ -816,4 +817,116 @@ func TestHecPastWindow(t *testing.T) {
 		requireNow(t, ents[1].TS.StandardTime(), "event timestamp outside the window")
 		requireOriginalTimestamp(t, ents[1], months.Format(time.RFC3339))
 	})
+}
+
+// TestDefaultBoundsFindLaterTimestamp checks that with no window configured the grinder skips over a timestamp the
+// default bounds reject and uses a later one in the same data, as it does when a window is configured.
+func TestDefaultBoundsFindLaterTimestamp(t *testing.T) {
+	cfg := newTestConfig(t, "", nil)
+	cfg.HECListener = map[string]*hecCompatible{
+		"hec": {URL: defaultHECUrl, TokenValue: "token", Tag_Name: "hec"},
+	}
+	hndlr := newTestHandler(t, newTestMuxer(t))
+	require.NoError(t, hndlr.loadConfig(cfg))
+
+	recent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	for _, first := range []string{`2019-01-01T00:00:00Z`, `9999-12-31T23:59:59Z`, `1960-06-15T12:00:00Z`} {
+		data := first + " first then " + recent.Format(time.RFC3339)
+		ents := postHecRoute(t, hndlr, "/services/collector/event", `{"event":"`+data+`"}`)
+		ents = append(ents, postHecRoute(t, hndlr, "/services/collector/raw", data+"\n")...)
+		require.Len(t, ents, 2, first)
+		for _, e := range ents {
+			require.WithinDuration(t, recent, e.TS.StandardTime(), 0, first)
+			requireNoOriginalTimestamp(t, e)
+		}
+	}
+}
+
+// TestExplicitZeroTurnsBoundsOff checks that a delta set to 0 turns that bound off, while the unix epoch floor stays.
+func TestExplicitZeroTurnsBoundsOff(t *testing.T) {
+	for _, tc := range []struct {
+		v    string
+		zero bool
+	}{{`0`, true}, {`0s`, true}, {` 0h `, true}, {``, false}, {`1h`, false}, {`bogus`, false}} {
+		require.Equal(t, tc.zero, explicitZero(tc.v), tc.v)
+	}
+
+	cfg := newTestConfig(t, "", nil)
+	cfg.Timestamp_Max_Past_Delta = "0"
+	cfg.Timestamp_Max_Future_Delta = "0"
+	cfg.HECListener = map[string]*hecCompatible{
+		"hec": {URL: defaultHECUrl, TokenValue: "token", Tag_Name: "hec"},
+	}
+	hndlr := newTestHandler(t, newTestMuxer(t))
+	require.NoError(t, hndlr.loadConfig(cfg))
+
+	old := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
+	ahead := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
+	ents := postHecRoute(t, hndlr, "/services/collector/event",
+		`{"event":"a","time":`+strconv.FormatInt(old.Unix(), 10)+`}`+
+			`{"event":"b","time":`+strconv.FormatInt(ahead.Unix(), 10)+`}`+
+			`{"event":"`+old.Format(time.RFC3339)+` c"}`+
+			`{"event":"`+ahead.Format(time.RFC3339)+` d"}`+
+			`{"event":"1960-06-15T12:00:00Z e"}`)
+	ents = append(ents, postHecRoute(t, hndlr, "/services/collector/raw", old.Format(time.RFC3339)+" f\n")...)
+	require.Len(t, ents, 6)
+	for i, want := range []time.Time{old, ahead, old, ahead} {
+		require.WithinDuration(t, want, ents[i].TS.StandardTime(), 0, "entry %d", i)
+		requireNoOriginalTimestamp(t, ents[i])
+	}
+	// the unix epoch is still the floor
+	requireNow(t, ents[4].TS.StandardTime(), "before the unix epoch")
+	requireOriginalTimestamp(t, ents[4], `1960-06-15T12:00:00Z`)
+	require.WithinDuration(t, old, ents[5].TS.StandardTime(), 0)
+}
+
+// TestTSRejectLog checks that replaced timestamps are logged at most once a minute, with how many there were.
+func TestTSRejectLog(t *testing.T) {
+	buf := &lockedBuffer{}
+	lg := log.New(buf)
+	const msg = "replaced timestamps outside of the allowed range with the arrival time"
+	l := &tsRejectLog{listener: "hec"}
+
+	l.note(lg, "first")
+	require.Equal(t, 1, strings.Count(buf.String(), msg))
+	require.Contains(t, buf.String(), `count="1"`)
+	require.Contains(t, buf.String(), `last-original="first"`)
+
+	// within the minute they are only counted
+	l.note(lg, "second")
+	l.note(lg, "third")
+	require.Equal(t, 1, strings.Count(buf.String(), msg))
+
+	l.Lock()
+	l.last = time.Now().Add(-2 * time.Minute)
+	l.Unlock()
+	l.note(lg, "fourth")
+	require.Equal(t, 2, strings.Count(buf.String(), msg))
+	require.Contains(t, buf.String(), `count="3"`)
+	require.Contains(t, buf.String(), `last-original="fourth"`)
+
+	// a nil log is quiet, that is every plain listener
+	var none *tsRejectLog
+	none.note(lg, "ignored")
+	require.Equal(t, 2, strings.Count(buf.String(), msg))
+}
+
+// TestRejectLogIsWired checks that HEC and Firehose routes warn about replaced timestamps and plain listeners do not.
+func TestRejectLogIsWired(t *testing.T) {
+	cfg := newTestConfig(t, "", map[string]*lst{"plain": {URL: "/plain", Tag_Name: "plain"}})
+	cfg.HECListener = map[string]*hecCompatible{
+		"hec": {URL: defaultHECUrl, TokenValue: "token", Tag_Name: "hec"},
+	}
+	cfg.AFHListener = map[string]*afh{
+		"afh": {URL: "/firehose", TokenValue: "token", Tag_Name: "afh"},
+	}
+	hndlr := newTestHandler(t, newTestMuxer(t))
+	require.NoError(t, hndlr.loadConfig(cfg))
+	hndlr.RLock()
+	defer hndlr.RUnlock()
+	for uri, want := range map[string]bool{"/services/collector": true, "/services/collector/raw": true, "/firehose": true, "/plain": false} {
+		rh, ok := hndlr.mp[newRoute(http.MethodPost, uri)]
+		require.True(t, ok, uri)
+		require.Equal(t, want, rh.rejects != nil, uri)
+	}
 }

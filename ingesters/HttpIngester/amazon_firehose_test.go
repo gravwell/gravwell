@@ -123,14 +123,14 @@ func TestAFHRequestTS(t *testing.T) {
 	}
 	for _, tc := range inRange {
 		t.Run(tc.name, func(t *testing.T) {
-			got, orig := AFHRequest{Timestamp: tc.ms}.TS(timegrinder.TimestampWindow{})
+			got, orig := AFHRequest{Timestamp: tc.ms}.TS(newTSBounds(timegrinder.TimestampWindow{}), timegrinder.TimestampWindow{})
 			require.True(t, tc.want.Equal(got), "got %v wanted %v", got, tc.want)
 			require.Empty(t, orig, "a usable timestamp should not be marked as replaced")
 		})
 	}
 
 	t.Run("missing is now", func(t *testing.T) {
-		got, orig := AFHRequest{}.TS(timegrinder.TimestampWindow{})
+		got, orig := AFHRequest{}.TS(newTSBounds(timegrinder.TimestampWindow{}), timegrinder.TimestampWindow{})
 		requireNow(t, got, "missing")
 		require.Empty(t, orig, "there is nothing to keep when no timestamp was provided")
 	})
@@ -138,23 +138,23 @@ func TestAFHRequestTS(t *testing.T) {
 	t.Run("outside the window is now", func(t *testing.T) {
 		window := timegrinder.TimestampWindow{MaxPastDelta: 24 * time.Hour, MaxFutureDelta: time.Hour}
 		for _, ms := range []int64{afhOldTime.UnixMilli(), time.Now().Add(2 * time.Hour).UnixMilli()} {
-			got, orig := AFHRequest{Timestamp: ms}.TS(window)
+			got, orig := AFHRequest{Timestamp: ms}.TS(newTSBounds(window), window)
 			requireNow(t, got, "outside the window")
 			require.Equal(t, strconv.FormatInt(ms, 10), orig, "the provided value should be kept")
 		}
 		inWindow := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
-		got, orig := AFHRequest{Timestamp: inWindow.UnixMilli()}.TS(window)
+		got, orig := AFHRequest{Timestamp: inWindow.UnixMilli()}.TS(newTSBounds(window), window)
 		require.True(t, inWindow.Equal(got), "got %v wanted %v", got, inWindow)
 		require.Empty(t, orig)
 	})
 
 	t.Run("a past window over a year widens the limit", func(t *testing.T) {
 		window := timegrinder.TimestampWindow{MaxPastDelta: 30 * 365 * 24 * time.Hour}
-		got, orig := AFHRequest{Timestamp: afhTooOldTime.UnixMilli()}.TS(window)
+		got, orig := AFHRequest{Timestamp: afhTooOldTime.UnixMilli()}.TS(newTSBounds(window), window)
 		require.True(t, afhTooOldTime.Equal(got), "got %v wanted %v", got, afhTooOldTime)
 		require.Empty(t, orig)
 		// the unix epoch is still the floor
-		got, orig = AFHRequest{Timestamp: -1}.TS(window)
+		got, orig = AFHRequest{Timestamp: -1}.TS(newTSBounds(window), window)
 		requireNow(t, got, "before the epoch")
 		require.Equal(t, `-1`, orig)
 	})
@@ -162,11 +162,11 @@ func TestAFHRequestTS(t *testing.T) {
 	t.Run("a future window over a day raises the limit", func(t *testing.T) {
 		window := timegrinder.TimestampWindow{MaxFutureDelta: 48 * time.Hour}
 		inside := time.Now().Add(30 * time.Hour).Truncate(time.Millisecond)
-		got, orig := AFHRequest{Timestamp: inside.UnixMilli()}.TS(window)
+		got, orig := AFHRequest{Timestamp: inside.UnixMilli()}.TS(newTSBounds(window), window)
 		require.True(t, inside.Equal(got), "got %v wanted %v", got, inside)
 		require.Empty(t, orig)
 		beyond := time.Now().Add(50 * time.Hour).UnixMilli()
-		got, orig = AFHRequest{Timestamp: beyond}.TS(window)
+		got, orig = AFHRequest{Timestamp: beyond}.TS(newTSBounds(window), window)
 		requireNow(t, got, "beyond the window")
 		require.Equal(t, strconv.FormatInt(beyond, 10), orig)
 	})
@@ -187,7 +187,7 @@ func TestAFHRequestTS(t *testing.T) {
 	}
 	for _, tc := range outOfRange {
 		t.Run(tc.name+" is now", func(t *testing.T) {
-			got, orig := AFHRequest{Timestamp: tc.ms}.TS(timegrinder.TimestampWindow{})
+			got, orig := AFHRequest{Timestamp: tc.ms}.TS(newTSBounds(timegrinder.TimestampWindow{}), timegrinder.TimestampWindow{})
 			requireNow(t, got, tc.name)
 			require.Equal(t, strconv.FormatInt(tc.ms, 10), orig, "the provided value should be kept")
 		})
@@ -526,4 +526,27 @@ func TestAFHWidePastWindow(t *testing.T) {
 	}
 	requireNoOriginalTimestamp(t, ents[0])
 	requireOriginalTimestamp(t, ents[1], `1960-06-15T12:00:00Z`)
+}
+
+// TestAFHExplicitZeroTurnsBoundsOff checks that deltas set to 0 turn the Firehose bounds off.
+func TestAFHExplicitZeroTurnsBoundsOff(t *testing.T) {
+	hndlr := newAFHTestHandler(t, newAFHTestConfig(t, "0", "0", false))
+	w, ents := postAFH(t, hndlr, afhTooOldTime.UnixMilli(), afhNoTSRecord, afhTooOldTime.Format(time.RFC3339)+" old")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Len(t, ents, 2)
+	for _, e := range ents {
+		require.True(t, afhTooOldTime.Equal(e.TS.StandardTime()), "got %v wanted %v", e.TS, afhTooOldTime)
+		requireNoOriginalTimestamp(t, e)
+	}
+}
+
+// TestAFHDefaultBoundsFindLaterTimestamp checks that a record whose first timestamp is out of bounds uses a later one.
+func TestAFHDefaultBoundsFindLaterTimestamp(t *testing.T) {
+	hndlr := newAFHTestHandler(t, newAFHTestConfig(t, "", "", false))
+	recent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	w, ents := postAFH(t, hndlr, afhOldTime.UnixMilli(), "2019-01-01T00:00:00Z then "+recent.Format(time.RFC3339))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Len(t, ents, 1)
+	require.True(t, recent.Equal(ents[0].TS.StandardTime()), "got %v wanted %v", ents[0].TS, recent)
+	requireNoOriginalTimestamp(t, ents[0])
 }

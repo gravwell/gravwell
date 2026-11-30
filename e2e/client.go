@@ -36,8 +36,7 @@ func GetClient(t *testing.T) *client.Client {
 	return c
 }
 
-// RunSearch will run a query over a time.Duration and return the entries and log them as an artifact.
-// It will wait for the search to complete to simplify querying in a test.
+// search runs a query over the last time.Duration and waits for it to complete.
 func search(c *client.Client, query string, d time.Duration) (ents []types.StringTagEntry, s client.Search, err error) {
 	return searchRange(c, query, time.Now().Add(-d), time.Now())
 }

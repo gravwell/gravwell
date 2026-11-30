@@ -48,6 +48,7 @@ type routeHandler struct {
 	tg            *timegrinder.TimeGrinder
 	bounds        tsBounds                 // a timestamp from the data outside of these is not used, the zero value allows anything
 	unwindowed    *timegrinder.TimeGrinder // tg without its window, used to report a rejected timestamp, nil to not report
+	rejects       *tsRejectLog             // warns about replaced timestamps, nil to stay quiet
 	handler       handleFunc
 	auth          authHandler
 	pproc         *processors.ProcessorSet
@@ -357,6 +358,7 @@ func (h *handler) handleEntry(cfg routeHandler, b []byte, ip net.IP, tag entry.E
 	cfg.paramAttacher.attach(&e)
 	if rejected != `` {
 		e.AddEnumeratedValueEx(hecOriginalTimestampEV, rejected) // a timestamp in the data that we did not use
+		cfg.rejects.note(h.lgr, rejected)
 	}
 	debugout("Handling: %+v\n", e)
 	if err = cfg.pproc.ProcessContext(&e, exitCtx); err != nil {

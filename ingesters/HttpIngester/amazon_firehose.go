@@ -68,16 +68,16 @@ type AFHRequest struct {
 	Records   []record `json:"records"`
 }
 
-// TS returns the time the request says it was generated at. It has to be inside the bounds we hold the HEC time field
-// to and inside of the timestamp window. Anything else gets NOW, with the provided value handed back in orig so it
-// can be kept on the entries. A zero timestamp is a missing one.
-func (kr AFHRequest) TS(w timegrinder.TimestampWindow) (ts time.Time, orig string) {
+// TS returns the time the request says it was generated at. It has to be inside the bounds b and the timestamp
+// window w. Anything else gets NOW, with the provided value handed back in orig so it can be kept on the entries.
+// A zero timestamp is a missing one.
+func (kr AFHRequest) TS(b tsBounds, w timegrinder.TimestampWindow) (ts time.Time, orig string) {
 	if kr.Timestamp == 0 {
 		ts = time.Now().UTC()
 		return
 	}
 	ts = time.UnixMilli(kr.Timestamp)
-	if !newTSBounds(w).valid(ts) || !w.Valid(ts) {
+	if !b.valid(ts) || !w.Valid(ts) {
 		ts = time.Now().UTC()
 		orig = strconv.FormatInt(kr.Timestamp, 10)
 	}
@@ -90,6 +90,7 @@ type record struct {
 
 type afhHandler struct {
 	timeWindow timegrinder.TimestampWindow // applied to the request timestamp, the timegrinder has its own copy
+	bounds     tsBounds                    // applied to the request and record timestamps
 }
 
 func (ah *afhHandler) handle(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader) {
@@ -131,7 +132,7 @@ func (ah *afhHandler) handle(h *handler, cfg routeHandler, w http.ResponseWriter
 		reqTS = entry.Now()
 	} else {
 		var ts time.Time
-		ts, orig = kr.TS(ah.timeWindow)
+		ts, orig = kr.TS(ah.bounds, ah.timeWindow)
 		reqTS = entry.FromStandard(ts)
 	}
 	batch = make([]*entry.Entry, 0, len(kr.Records))
@@ -148,8 +149,10 @@ func (ah *afhHandler) handle(h *handler, cfg routeHandler, w http.ResponseWriter
 		}
 		if rejected != `` {
 			e.AddEnumeratedValueEx(hecOriginalTimestampEV, rejected) // the record timestamp, same name as HEC
+			cfg.rejects.note(h.lgr, rejected)
 		} else if orig != `` && !ok {
 			e.AddEnumeratedValueEx(hecOriginalTimestampEV, orig) // the request timestamp that the entry needed
+			cfg.rejects.note(h.lgr, orig)
 		}
 		batch = append(batch, e)
 	}
@@ -198,10 +201,12 @@ func includeAFHListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType, l
 		if ah.timeWindow, err = cfg.GlobalTimestampWindow(); err != nil {
 			return fmt.Errorf("TimestampWindow is invalid %w", err)
 		}
+		ah.bounds = configTSBounds(cfg.Timestamp_Max_Past_Delta, cfg.Timestamp_Max_Future_Delta, ah.timeWindow)
 		hcfg := routeHandler{
 			handler:    ah.handle,
 			debugPosts: v.Debug_Posts,
-			bounds:     newTSBounds(ah.timeWindow), // record timestamps get the same bounds as the request timestamp
+			bounds:     ah.bounds, // record timestamps get the same bounds as the request timestamp
+			rejects:    &tsRejectLog{listener: k},
 		}
 		if hcfg.tag, err = igst.NegotiateTag(v.Tag_Name); err != nil {
 			return fmt.Errorf("failed to pull tag %s %w", v.Tag_Name, err)
@@ -217,7 +222,7 @@ func includeAFHListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType, l
 				}
 				return
 			}
-			if err = hcfg.setTimegrinders(ah.timeWindow, newTG); err != nil {
+			if err = hcfg.setTimegrinders(ah.bounds.grinderWindow(ah.timeWindow), newTG); err != nil {
 				return err
 			}
 		}

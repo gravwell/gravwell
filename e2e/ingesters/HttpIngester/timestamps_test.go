@@ -224,6 +224,12 @@ func TestTimestampsWindow(t *testing.T) {
 		})
 	})
 
+	t.Run("replaced timestamps are logged", func(t *testing.T) {
+		c := e2e.GetClient(t)
+		e2e.WaitForEntries(t, c, `tag=gravwell syslog Appname==httpingester `+
+			`Message=="replaced timestamps outside of the allowed range with the arrival time"`, 10*time.Minute, 1, time.Minute)
+	})
+
 	t.Run("firehose ignore timestamps", func(t *testing.T) {
 		const ign = "/amazon/ts-ignore"
 		runTSCases(t, endpoint, "tsw-afh-ignore", []tsCase{
@@ -258,6 +264,8 @@ func TestTimestampsDefault(t *testing.T) {
 			{name: "raw timestamp 200 days ago is kept", send: hecRaw(hec, rfc3339(old)), want: old},
 			{name: "raw timestamp more than a year ago is rejected", send: hecRaw(hec, rfc3339(tooOld)), orig: rfc3339(tooOld)},
 			{name: "raw timestamp before the unix epoch is rejected", send: hecRaw(hec, preEpoch), orig: preEpoch},
+			{name: "event timestamp out of bounds before a usable one", send: hecEvent(hec, ``, rfc3339(tooOld)+" then "+rfc3339(old)), want: old},
+			{name: "raw timestamp out of bounds before a usable one", send: hecRaw(hec, rfc3339(late)+" then "+rfc3339(old)), want: old},
 		})
 	})
 
@@ -270,6 +278,39 @@ func TestTimestampsDefault(t *testing.T) {
 				want: old, orig: rfc3339(tooOld)},
 			{name: "request 25h ahead is rejected", send: afhRecord(afh, late.UnixMilli(), ``), orig: millis(late)},
 			{name: "record 25h ahead falls back to the request", send: afhRecord(afh, old.UnixMilli(), rfc3339(late)), want: old, orig: rfc3339(late)},
+			{name: "record timestamp out of bounds before a usable one", send: afhRecord(afh, now.Add(-time.Hour).UnixMilli(),
+				rfc3339(tooOld)+" then "+rfc3339(old)), want: old},
+		})
+	})
+}
+
+// TestTimestampsUnbounded runs HEC and Firehose with both deltas set to 0, which turns the bounds off: old and far
+// ahead timestamps are kept, only the unix epoch floor is left.
+func TestTimestampsUnbounded(t *testing.T) {
+	_, endpoint := setup(t, "timestamps-unbounded")
+	now := time.Now().Truncate(time.Second)
+	old := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
+	ahead := now.Add(30 * time.Hour) // past the 24h default, inside the search range
+	const hec, afh = "/services/collector", "/amazon/ts"
+	const preEpoch = "1960-06-15T12:00:00Z"
+
+	t.Run("hec", func(t *testing.T) {
+		runTSCases(t, endpoint, "tsu-hec", []tsCase{
+			{name: "2001 is kept", send: hecEvent(hec, quoted(rfc3339(old)), ``), want: old},
+			{name: "30h ahead is kept", send: hecEvent(hec, secs(ahead), ``), want: ahead},
+			{name: "event timestamp in 2001 is kept", send: hecEvent(hec, ``, rfc3339(old)), want: old},
+			{name: "event timestamp 30h ahead is kept", send: hecEvent(hec, ``, rfc3339(ahead)), want: ahead},
+			{name: "raw timestamp in 2001 is kept", send: hecRaw(hec, rfc3339(old)), want: old},
+			{name: "before the unix epoch is still rejected", send: hecEvent(hec, quoted(preEpoch), ``), orig: preEpoch},
+			{name: "event timestamp before the unix epoch is still rejected", send: hecEvent(hec, ``, preEpoch), orig: preEpoch},
+		})
+	})
+
+	t.Run("firehose", func(t *testing.T) {
+		runTSCases(t, endpoint, "tsu-afh", []tsCase{
+			{name: "request in 2001 is kept", send: afhRecord(afh, old.UnixMilli(), ``), want: old},
+			{name: "record 30h ahead is kept", send: afhRecord(afh, old.UnixMilli(), rfc3339(ahead)), want: ahead},
+			{name: "negative request is still rejected", send: afhRecord(afh, -1, ``), orig: `-1`},
 		})
 	})
 }
