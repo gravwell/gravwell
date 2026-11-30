@@ -46,8 +46,7 @@ type routeHandler struct {
 	ignoreTs      bool
 	tag           entry.EntryTag
 	tg            *timegrinder.TimeGrinder
-	maxFuture     time.Duration            // a timestamp from the data further than this past now is not used, 0 is no limit
-	minTime       time.Time                // a timestamp from the data at or before this is not used, zero is no floor
+	bounds        tsBounds                 // a timestamp from the data outside of these is not used, the zero value allows anything
 	unwindowed    *timegrinder.TimeGrinder // tg without its window, used to report a rejected timestamp, nil to not report
 	handler       handleFunc
 	auth          authHandler
@@ -312,14 +311,14 @@ func (rh routeHandler) extractTS(data []byte) (ts time.Time, ok bool, rejected s
 	}
 	if rh.unwindowed != nil && rh.unwindowed != rh.tg {
 		// look without the window first so that data with no timestamp in it is only scanned once
-		if ts, ok, err = rh.unwindowed.Extract(data); err != nil || !ok || (rh.tg.TSWindow.Valid(ts) && rh.inBounds(ts)) {
+		if ts, ok, err = rh.unwindowed.Extract(data); err != nil || !ok || (rh.tg.TSWindow.Valid(ts) && rh.bounds.valid(ts)) {
 			return
 		}
 		// the first timestamp was rejected, the windowed grinder may still find a later one it takes
 	}
 	if ts, ok, err = rh.tg.Extract(data); err != nil || (!ok && rh.unwindowed == rh.tg) {
 		return // with no window, nothing found means nothing was rejected
-	} else if ok && rh.inBounds(ts) {
+	} else if ok && rh.bounds.valid(ts) {
 		return
 	}
 	ok = false
@@ -330,11 +329,6 @@ func (rh routeHandler) extractTS(data []byte) (ts time.Time, ok bool, rejected s
 		}
 	}
 	return
-}
-
-// inBounds reports whether ts is after the route's floor and no further in the future than it allows.
-func (rh routeHandler) inBounds(ts time.Time) bool {
-	return (rh.minTime.IsZero() || ts.After(rh.minTime)) && (rh.maxFuture == 0 || !ts.After(time.Now().Add(rh.maxFuture)))
 }
 
 func (h *handler) handleEntry(cfg routeHandler, b []byte, ip net.IP, tag entry.EntryTag) (err error) {

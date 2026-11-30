@@ -235,7 +235,7 @@ func newTestHecHandler(window timegrinder.TimestampWindow) *hecHandler {
 		ackIds:     map[string]uint64{},
 		maxSize:    defaultMaxHECEventSize,
 		timeWindow: window,
-		maxFuture:  hecFutureLimit(window),
+		bounds:     newTSBounds(window),
 	}
 }
 
@@ -259,13 +259,17 @@ func TestHecHandlerTimestamps(t *testing.T) {
 	hh := newTestHecHandler(timegrinder.TimestampWindow{})
 	tg, err := timegrinder.New(timegrinder.Config{})
 	require.NoError(t, err)
-	cfg := routeHandler{tg: tg, unwindowed: tg, maxFuture: hecMaxFuture, minTime: hecMinTime}
+	cfg := routeHandler{tg: tg, unwindowed: tg, bounds: newTSBounds(timegrinder.TimestampWindow{})}
+	// an hour ago with half a second, inside the default bounds
+	recent := time.Now().Add(-time.Hour).Truncate(time.Second).Add(500 * time.Millisecond).UTC()
+	recentSecs := strconv.FormatInt(recent.Unix(), 10) + ".5"
+	recentRFC := recent.Format(time.RFC3339Nano)
 
 	t.Run("in range timestamp is kept", func(t *testing.T) {
-		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":1700000000.5}`)
+		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":`+recentSecs+`}`)
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Len(t, ents, 1)
-		require.WithinDuration(t, hecRefTime, ents[0].TS.StandardTime(), time.Microsecond)
+		require.WithinDuration(t, recent, ents[0].TS.StandardTime(), time.Microsecond)
 		requireNoOriginalTimestamp(t, ents[0])
 	})
 
@@ -306,39 +310,39 @@ func TestHecHandlerTimestamps(t *testing.T) {
 	})
 
 	t.Run("one bad timestamp does not disturb the rest of the request", func(t *testing.T) {
-		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":1700000000.5}{"event":"b","time":1e30}{"event":"c","time":1700000000.5}`)
+		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":`+recentSecs+`}{"event":"b","time":1e30}{"event":"c","time":`+recentSecs+`}`)
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Len(t, ents, 3)
-		require.WithinDuration(t, hecRefTime, ents[0].TS.StandardTime(), time.Microsecond)
+		require.WithinDuration(t, recent, ents[0].TS.StandardTime(), time.Microsecond)
 		requireNoOriginalTimestamp(t, ents[0])
 		requireNow(t, ents[1].TS.StandardTime(), "second event")
 		requireOriginalTimestamp(t, ents[1], `1e30`)
-		require.WithinDuration(t, hecRefTime, ents[2].TS.StandardTime(), time.Microsecond)
+		require.WithinDuration(t, recent, ents[2].TS.StandardTime(), time.Microsecond)
 		requireNoOriginalTimestamp(t, ents[2])
 	})
 
 	t.Run("negative timestamp does not abort the request", func(t *testing.T) {
-		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":1700000000.5}{"event":"b","time":-1}{"event":"c","time":1700000000.5}`)
+		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":`+recentSecs+`}{"event":"b","time":-1}{"event":"c","time":`+recentSecs+`}`)
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Len(t, ents, 3)
-		require.WithinDuration(t, hecRefTime, ents[0].TS.StandardTime(), time.Microsecond)
+		require.WithinDuration(t, recent, ents[0].TS.StandardTime(), time.Microsecond)
 		requireNow(t, ents[1].TS.StandardTime(), "second event")
 		require.Positive(t, ents[1].TS.Sec)
 		requireOriginalTimestamp(t, ents[1], `-1`)
-		require.WithinDuration(t, hecRefTime, ents[2].TS.StandardTime(), time.Microsecond)
+		require.WithinDuration(t, recent, ents[2].TS.StandardTime(), time.Microsecond)
 	})
 
 	t.Run("missing time comes from the event", func(t *testing.T) {
 		for _, body := range []string{
-			`{"event":"2023-11-14T22:13:20.5Z hello"}`,
-			`{"event":"2023-11-14T22:13:20.5Z hello","time":null}`,
-			`{"event":"2023-11-14T22:13:20.5Z hello","time":""}`,
-			`{"event":"2023-11-14T22:13:20.5Z hello","time":"0001-01-01T00:00:00Z"}`,
+			`{"event":"` + recentRFC + ` hello"}`,
+			`{"event":"` + recentRFC + ` hello","time":null}`,
+			`{"event":"` + recentRFC + ` hello","time":""}`,
+			`{"event":"` + recentRFC + ` hello","time":"0001-01-01T00:00:00Z"}`,
 		} {
 			w, ents := postHec(t, hndlr, hh, cfg, body)
 			require.Equal(t, http.StatusOK, w.Code, body)
 			require.Len(t, ents, 1, body)
-			require.WithinDuration(t, hecRefTime, ents[0].TS.StandardTime(), time.Microsecond, body)
+			require.WithinDuration(t, recent, ents[0].TS.StandardTime(), time.Microsecond, body)
 			requireNoOriginalTimestamp(t, ents[0])
 		}
 	})
@@ -374,12 +378,30 @@ func TestHecHandlerTimestamps(t *testing.T) {
 			requireNow(t, ents[0].TS.StandardTime(), tc)
 			requireOriginalTimestamp(t, ents[0], tc)
 		}
-		// the first second after the epoch is fine
-		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"1970-01-01T00:00:01Z hello"}`)
+	})
+
+	t.Run("more than a year ago is now", func(t *testing.T) {
+		tooOld := time.Now().Add(-366 * 24 * time.Hour).UTC().Truncate(time.Second)
+		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":`+strconv.FormatInt(tooOld.Unix(), 10)+`}`+
+			`{"event":"`+tooOld.Format(time.RFC3339)+` b"}`)
 		require.Equal(t, http.StatusOK, w.Code)
-		require.Len(t, ents, 1)
-		require.WithinDuration(t, time.Unix(1, 0), ents[0].TS.StandardTime(), 0)
-		requireNoOriginalTimestamp(t, ents[0])
+		require.Len(t, ents, 2)
+		requireNow(t, ents[0].TS.StandardTime(), "time field")
+		requireOriginalTimestamp(t, ents[0], strconv.FormatInt(tooOld.Unix(), 10))
+		requireNow(t, ents[1].TS.StandardTime(), "event timestamp")
+		requireOriginalTimestamp(t, ents[1], tooOld.Format(time.RFC3339))
+	})
+
+	t.Run("just under a year ago is kept", func(t *testing.T) {
+		old := time.Now().Add(-364 * 24 * time.Hour).UTC().Truncate(time.Second)
+		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":`+strconv.FormatInt(old.Unix(), 10)+`}`+
+			`{"event":"`+old.Format(time.RFC3339)+` b"}`)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Len(t, ents, 2)
+		for _, e := range ents {
+			require.WithinDuration(t, old, e.TS.StandardTime(), 0)
+			requireNoOriginalTimestamp(t, e)
+		}
 	})
 
 	t.Run("missing time with an event timestamp just under a day ahead is kept", func(t *testing.T) {
@@ -392,7 +414,7 @@ func TestHecHandlerTimestamps(t *testing.T) {
 	})
 
 	t.Run("an unusable time does not fall back to the event", func(t *testing.T) {
-		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"2023-11-14T22:13:20.5Z hello","time":1e30}`)
+		w, ents := postHec(t, hndlr, hh, cfg, `{"event":"`+recentRFC+` hello","time":1e30}`)
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Len(t, ents, 1)
 		requireNow(t, ents[0].TS.StandardTime(), "unusable time")
@@ -404,7 +426,7 @@ func TestHecHandlerTimestamps(t *testing.T) {
 func TestHecHandlerIgnoreTimestamps(t *testing.T) {
 	hndlr := newTestHandler(t, newTestMuxer(t))
 	hh := newTestHecHandler(timegrinder.TimestampWindow{MaxPastDelta: time.Hour})
-	cfg := routeHandler{ignoreTs: true, maxFuture: hecMaxFuture}
+	cfg := routeHandler{ignoreTs: true, bounds: newTSBounds(timegrinder.TimestampWindow{})}
 
 	w, ents := postHec(t, hndlr, hh, cfg, `{"event":"a","time":1700000000.5}{"event":"b","time":1e30}`+
 		`{"event":"2023-11-14T22:13:20.5Z hello"}{"event":"9999-12-31T23:59:59Z hello"}`)
@@ -422,7 +444,7 @@ func TestHecHandlerTimestampWindow(t *testing.T) {
 	hndlr := newTestHandler(t, newTestMuxer(t))
 	window := timegrinder.TimestampWindow{MaxPastDelta: time.Hour, MaxFutureDelta: time.Hour}
 	hh := newTestHecHandler(window)
-	cfg := routeHandler{maxFuture: hecFutureLimit(window), minTime: hecMinTime}
+	cfg := routeHandler{bounds: newTSBounds(window)}
 	require.NoError(t, cfg.setTimegrinders(window, newTestTG))
 
 	t.Run("inside the window is kept", func(t *testing.T) {
@@ -514,6 +536,17 @@ func testHecConfiguredRoutesCapPayloadTimestamps(t *testing.T, window bool) {
 		return postHecRoute(t, hndlr, uri, body)
 	}
 	kept := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
+	// 2001 is past the default one-year limit, the window in this test widens it enough to keep it
+	requireOld := func(t *testing.T, e *entry.Entry) {
+		t.Helper()
+		if window {
+			require.WithinDuration(t, kept, e.TS.StandardTime(), 0)
+			requireNoOriginalTimestamp(t, e)
+		} else {
+			requireNow(t, e.TS.StandardTime(), "more than a year ago")
+			requireOriginalTimestamp(t, e, `2001-02-03T04:05:06Z`)
+		}
+	}
 
 	t.Run("event", func(t *testing.T) {
 		ents := post(t, "/services/collector/event",
@@ -521,8 +554,7 @@ func testHecConfiguredRoutesCapPayloadTimestamps(t *testing.T, window bool) {
 		require.Len(t, ents, 3)
 		requireNow(t, ents[0].TS.StandardTime(), "far future event")
 		requireOriginalTimestamp(t, ents[0], `9999-12-31T23:59:59Z`)
-		require.WithinDuration(t, kept, ents[1].TS.StandardTime(), 0)
-		requireNoOriginalTimestamp(t, ents[1])
+		requireOld(t, ents[1])
 		requireNow(t, ents[2].TS.StandardTime(), "pre epoch event")
 		requireOriginalTimestamp(t, ents[2], `1960-06-15T12:00:00Z`)
 	})
@@ -533,8 +565,7 @@ func testHecConfiguredRoutesCapPayloadTimestamps(t *testing.T, window bool) {
 		require.Len(t, ents, 3)
 		requireNow(t, ents[0].TS.StandardTime(), "far future line")
 		requireOriginalTimestamp(t, ents[0], `9999-12-31T23:59:59Z`)
-		require.WithinDuration(t, kept, ents[1].TS.StandardTime(), 0)
-		requireNoOriginalTimestamp(t, ents[1])
+		requireOld(t, ents[1])
 		requireNow(t, ents[2].TS.StandardTime(), "pre epoch line")
 		requireOriginalTimestamp(t, ents[2], `1960-06-15T12:00:00Z`)
 	})
@@ -557,13 +588,13 @@ func TestExtractTS(t *testing.T) {
 	require.Empty(t, rejected)
 
 	// the limit without reporting
-	_, ok, rejected, err = routeHandler{tg: tg, maxFuture: hecMaxFuture}.extractTS(data)
+	_, ok, rejected, err = routeHandler{tg: tg, bounds: tsBounds{maxFuture: hecMaxFuture}}.extractTS(data)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.Empty(t, rejected)
 
 	// the limit with reporting
-	_, ok, rejected, err = routeHandler{tg: tg, unwindowed: tg, maxFuture: hecMaxFuture}.extractTS(data)
+	_, ok, rejected, err = routeHandler{tg: tg, unwindowed: tg, bounds: tsBounds{maxFuture: hecMaxFuture}}.extractTS(data)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.Equal(t, `9999-12-31T23:59:59Z`, rejected)
@@ -575,7 +606,7 @@ func TestExtractTS(t *testing.T) {
 	require.True(t, ok, "a route with no bounds, like a plain listener, keeps it")
 	require.WithinDuration(t, time.Date(1960, time.June, 15, 12, 0, 0, 0, time.UTC), ts, 0)
 	require.Empty(t, rejected)
-	_, ok, rejected, err = routeHandler{tg: tg, unwindowed: tg, minTime: hecMinTime}.extractTS(preEpoch)
+	_, ok, rejected, err = routeHandler{tg: tg, unwindowed: tg, bounds: tsBounds{epochFloor: true}}.extractTS(preEpoch)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.Equal(t, `1960-06-15T12:00:00Z`, rejected)
@@ -608,7 +639,7 @@ func TestExtractTS(t *testing.T) {
 	}
 
 	// nothing to find is nothing rejected
-	for _, rh := range []routeHandler{{tg: tg, unwindowed: tg, maxFuture: hecMaxFuture}, windowed} {
+	for _, rh := range []routeHandler{{tg: tg, unwindowed: tg, bounds: tsBounds{maxFuture: hecMaxFuture}}, windowed} {
 		_, ok, rejected, err = rh.extractTS([]byte("no timestamp here"))
 		require.NoError(t, err)
 		require.False(t, ok)
@@ -616,7 +647,7 @@ func TestExtractTS(t *testing.T) {
 	}
 
 	// no timegrinder at all is simply nothing found
-	_, ok, rejected, err = routeHandler{maxFuture: hecMaxFuture}.extractTS(data)
+	_, ok, rejected, err = routeHandler{bounds: tsBounds{maxFuture: hecMaxFuture}}.extractTS(data)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.Empty(t, rejected)
@@ -677,11 +708,11 @@ func newTestTG(w timegrinder.TimestampWindow) (*timegrinder.TimeGrinder, error) 
 	return timegrinder.New(timegrinder.Config{TSWindow: w})
 }
 
-// TestHecHandlerNoFutureLimit checks that a zero maxFuture means no limit, as it does on routeHandler.
-func TestHecHandlerNoFutureLimit(t *testing.T) {
+// TestHecHandlerNoBounds checks that zero bounds allow anything, as they do on routeHandler.
+func TestHecHandlerNoBounds(t *testing.T) {
 	hndlr := newTestHandler(t, newTestMuxer(t))
 	hh := newTestHecHandler(timegrinder.TimestampWindow{})
-	hh.maxFuture = 0
+	hh.bounds = tsBounds{}
 	ahead := time.Now().Add(time.Hour).Truncate(time.Second)
 	w, ents := postHec(t, hndlr, hh, routeHandler{}, `{"event":"a","time":`+strconv.FormatInt(ahead.Unix(), 10)+`}`)
 	require.Equal(t, http.StatusOK, w.Code)
@@ -729,7 +760,7 @@ func TestExtractTSScansOnce(t *testing.T) {
 		{"window", timegrinder.TimestampWindow{MaxPastDelta: 8760 * time.Hour, MaxFutureDelta: 24 * time.Hour}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rh := routeHandler{maxFuture: hecMaxFuture, minTime: hecMinTime}
+			rh := routeHandler{bounds: newTSBounds(timegrinder.TimestampWindow{})}
 			require.NoError(t, rh.setTimegrinders(tc.window, newTG))
 			calls = 0
 			_, ok, rejected, err := rh.extractTS([]byte(`{"user":"alice","action":"login","bytes":1234}`))
@@ -739,4 +770,50 @@ func TestExtractTSScansOnce(t *testing.T) {
 			require.Equal(t, 1, calls, "data with no timestamp should be scanned once")
 		})
 	}
+}
+
+// TestHecPastWindow checks that a configured past delta replaces the one-year default, wider or narrower, on the time
+// field, the event and raw lines, and that the unix epoch is still the floor.
+func TestHecPastWindow(t *testing.T) {
+	load := func(t *testing.T, past string) *handler {
+		t.Helper()
+		cfg := newTestConfig(t, "", nil)
+		cfg.Timestamp_Max_Past_Delta = past
+		cfg.HECListener = map[string]*hecCompatible{
+			"hec": {URL: defaultHECUrl, TokenValue: "token", Tag_Name: "hec"},
+		}
+		hndlr := newTestHandler(t, newTestMuxer(t))
+		require.NoError(t, hndlr.loadConfig(cfg))
+		return hndlr
+	}
+	old := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
+
+	t.Run("wider than a year", func(t *testing.T) {
+		hndlr := load(t, "262800h")
+		ents := postHecRoute(t, hndlr, "/services/collector/event", `{"event":"a","time":`+strconv.FormatInt(old.Unix(), 10)+`}`+
+			`{"event":"2001-02-03T04:05:06Z b"}{"event":"1960-06-15T12:00:00Z c"}`)
+		require.Len(t, ents, 3)
+		require.WithinDuration(t, old, ents[0].TS.StandardTime(), 0)
+		requireNoOriginalTimestamp(t, ents[0])
+		require.WithinDuration(t, old, ents[1].TS.StandardTime(), 0)
+		requireNoOriginalTimestamp(t, ents[1])
+		requireNow(t, ents[2].TS.StandardTime(), "before the unix epoch")
+		requireOriginalTimestamp(t, ents[2], `1960-06-15T12:00:00Z`)
+
+		ents = postHecRoute(t, hndlr, "/services/collector/raw", "2001-02-03T04:05:06Z a\n")
+		require.Len(t, ents, 1)
+		require.WithinDuration(t, old, ents[0].TS.StandardTime(), 0)
+	})
+
+	t.Run("narrower than a year", func(t *testing.T) {
+		hndlr := load(t, "720h")
+		months := time.Now().Add(-200 * 24 * time.Hour).UTC().Truncate(time.Second)
+		ents := postHecRoute(t, hndlr, "/services/collector/event", `{"event":"a","time":`+strconv.FormatInt(months.Unix(), 10)+`}`+
+			`{"event":"`+months.Format(time.RFC3339)+` b"}`)
+		require.Len(t, ents, 2)
+		requireNow(t, ents[0].TS.StandardTime(), "time field outside the window")
+		requireOriginalTimestamp(t, ents[0], strconv.FormatInt(months.Unix(), 10))
+		requireNow(t, ents[1].TS.StandardTime(), "event timestamp outside the window")
+		requireOriginalTimestamp(t, ents[1], months.Format(time.RFC3339))
+	})
 }

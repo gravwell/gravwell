@@ -53,7 +53,7 @@ type hecHandler struct {
 	rawLineBreaker string
 	maxSize        uint
 	timeWindow     timegrinder.TimestampWindow
-	maxFuture      time.Duration // how far past now a provided timestamp may be, 0 is no limit, see hecFutureLimit
+	bounds         tsBounds // how far from now a provided timestamp may be, see newTSBounds
 }
 
 type hecEvent struct {
@@ -82,17 +82,47 @@ const (
 )
 
 // The time field parser uses NOW for anything at or before hecMinTime or after hecMaxParsed.
-// The handler then holds what it parsed to hecFutureLimit, which moves with the current time.
+// The handler then holds what it parsed to tsBounds, which move with the current time.
 var (
 	hecMinTime   = time.Unix(0, 0).UTC()
 	hecMaxParsed = time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
 )
 
-// hecMaxFuture is how far past now a provided timestamp may be, unless the timestamp window allows more.
-const hecMaxFuture = 24 * time.Hour
+const (
+	// hecMaxFuture is how far past now a provided timestamp may be, unless the timestamp window allows more.
+	hecMaxFuture = 24 * time.Hour
+	// hecMaxPast is how far before now a provided timestamp may be, unless the timestamp window says otherwise.
+	hecMaxPast = 365 * 24 * time.Hour
+)
 
 func hecFutureLimit(w timegrinder.TimestampWindow) time.Duration {
 	return max(hecMaxFuture, w.MaxFutureDelta)
+}
+
+func hecPastLimit(w timegrinder.TimestampWindow) time.Duration {
+	if w.MaxPastDelta != 0 {
+		return w.MaxPastDelta
+	}
+	return hecMaxPast
+}
+
+// tsBounds is how far from now a timestamp we were handed may be, the zero value allows anything.
+type tsBounds struct {
+	maxPast    time.Duration // 0 is no limit
+	maxFuture  time.Duration // 0 is no limit
+	epochFloor bool          // nothing at or before the unix epoch, whatever maxPast allows
+}
+
+// newTSBounds is the bounds for HEC and Firehose timestamps under the timestamp window w.
+func newTSBounds(w timegrinder.TimestampWindow) tsBounds {
+	return tsBounds{maxPast: hecPastLimit(w), maxFuture: hecFutureLimit(w), epochFloor: true}
+}
+
+func (b tsBounds) valid(ts time.Time) bool {
+	now := time.Now()
+	return (!b.epochFloor || ts.After(hecMinTime)) &&
+		(b.maxPast == 0 || !ts.Before(now.Add(-b.maxPast))) &&
+		(b.maxFuture == 0 || !ts.After(now.Add(b.maxFuture)))
 }
 
 // override sets the timestamp to NOW and keeps the value that we were handed.
@@ -288,8 +318,8 @@ loop:
 				}
 				orig = rejected
 			} else {
-				if (hh.maxFuture != 0 && hev.TS.ts.After(time.Now().Add(hh.maxFuture))) || !hh.timeWindow.Valid(hev.TS.ts) {
-					hev.TS.override() //too far in the future, or outside of the timestamp window
+				if !hh.bounds.valid(hev.TS.ts) || !hh.timeWindow.Valid(hev.TS.ts) {
+					hev.TS.override() //too far from now, or outside of the timestamp window
 				}
 				ts = entry.FromStandard(hev.TS.ts)
 				orig = hev.TS.orig

@@ -119,15 +119,16 @@ func runTSCases(t *testing.T, endpoint, tag string, cases []tsCase) {
 	}
 }
 
-// TestTimestampsWindow runs every normal timestamp form through HEC and Firehose with a timestamp window of a year
+// TestTimestampsWindow runs every normal timestamp form through HEC and Firehose with a timestamp window of 90 days
 // into the past and 48 hours into the future, then everything the window or the believability checks reject.
 func TestTimestampsWindow(t *testing.T) {
 	_, endpoint := setup(t, "timestamps-window")
 	now := time.Now().Truncate(time.Second)
-	recent := now.Add(-2 * time.Hour)  // inside the window, far enough from now to tell apart
-	tooOld := now.Add(-400 * tsDay)    // past the 8760h past delta
-	aheadOK := now.Add(30 * time.Hour) // past the 24h default limit, inside the 48h future delta
-	tooFar := now.Add(50 * time.Hour)  // past the 48h future delta
+	recent := now.Add(-2 * time.Hour)   // inside the window, far enough from now to tell apart
+	tooOld := now.Add(-400 * tsDay)     // past the 90 day window and the one-year default
+	pastWindow := now.Add(-200 * tsDay) // inside the one-year default but past the 90 day window
+	aheadOK := now.Add(30 * time.Hour)  // past the 24h default limit, inside the 48h future delta
+	tooFar := now.Add(50 * time.Hour)   // past the 48h future delta
 	const hec, afh = "/services/collector", "/amazon/ts"
 	const preEpoch, farFuture = "1960-06-15T12:00:00Z", "9999-12-31T23:59:59Z"
 
@@ -166,6 +167,9 @@ func TestTimestampsWindow(t *testing.T) {
 			{name: "event timestamp a year and more ago", send: hecEvent(hec, ``, rfc3339(tooOld)), orig: rfc3339(tooOld)},
 			{name: "event timestamp 50h ahead", send: hecEvent(hec, ``, rfc3339(tooFar)), orig: rfc3339(tooFar)},
 			{name: "a rejected time does not fall back to the event", send: hecEvent(hec, secs(tooOld), rfc3339(recent)), orig: secs(tooOld)},
+			{name: "seconds 200 days ago, inside a year but not the window", send: hecEvent(hec, secs(pastWindow), ``), orig: secs(pastWindow)},
+			{name: "event timestamp 200 days ago, inside a year but not the window", send: hecEvent(hec, ``, rfc3339(pastWindow)),
+				orig: rfc3339(pastWindow)},
 			// rejected whatever the window says
 			{name: "zero", send: hecEvent(hec, `0`, ``), orig: `0`},
 			{name: "negative", send: hecEvent(hec, `-1`, ``), orig: `-1`},
@@ -182,6 +186,7 @@ func TestTimestampsWindow(t *testing.T) {
 			{name: "raw a year and more ago", send: hecRaw(hec, rfc3339(tooOld)), orig: rfc3339(tooOld)},
 			{name: "raw 50h ahead", send: hecRaw(hec, rfc3339(tooFar)), orig: rfc3339(tooFar)},
 			{name: "raw before the unix epoch", send: hecRaw(hec, preEpoch), orig: preEpoch},
+			{name: "raw 200 days ago, inside a year but not the window", send: hecRaw(hec, rfc3339(pastWindow)), orig: rfc3339(pastWindow)},
 		})
 	})
 
@@ -197,10 +202,14 @@ func TestTimestampsWindow(t *testing.T) {
 			{name: "request a year and more ago", send: afhRecord(afh, tooOld.UnixMilli(), ``), orig: millis(tooOld)},
 			{name: "request 50h ahead", send: afhRecord(afh, tooFar.UnixMilli(), ``), orig: millis(tooFar)},
 			{name: "negative request", send: afhRecord(afh, -1, ``), orig: `-1`},
+			{name: "request 200 days ago, inside a year but not the window", send: afhRecord(afh, pastWindow.UnixMilli(), ``),
+				orig: millis(pastWindow)},
 			// rejected record timestamps fall back to the request timestamp
 			{name: "record a year and more ago", send: afhRecord(afh, recent.UnixMilli(), rfc3339(tooOld)), want: recent, orig: rfc3339(tooOld)},
 			{name: "record 50h ahead", send: afhRecord(afh, recent.UnixMilli(), rfc3339(tooFar)), want: recent, orig: rfc3339(tooFar)},
 			{name: "record before the unix epoch", send: afhRecord(afh, recent.UnixMilli(), preEpoch), want: recent, orig: preEpoch},
+			{name: "record 200 days ago, inside a year but not the window", send: afhRecord(afh, recent.UnixMilli(), rfc3339(pastWindow)),
+				want: recent, orig: rfc3339(pastWindow)},
 			{name: "record and request both rejected", send: afhRecord(afh, tooOld.UnixMilli(), rfc3339(tooOld)), orig: rfc3339(tooOld)},
 		})
 	})
@@ -224,12 +233,13 @@ func TestTimestampsWindow(t *testing.T) {
 	})
 }
 
-// TestTimestampsDefault runs HEC and Firehose with no timestamp window: old data is kept, but nothing more than 24h
-// ahead or at or before the unix epoch is.
+// TestTimestampsDefault runs HEC and Firehose with no timestamp window: anything within the last year and up to 24h
+// ahead is kept, older, further ahead, or at or before the unix epoch is not.
 func TestTimestampsDefault(t *testing.T) {
 	_, endpoint := setup(t, "timestamps-default")
 	now := time.Now().Truncate(time.Second)
-	old := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
+	old := now.Add(-200 * tsDay)                                      // inside the one-year default
+	tooOld := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC) // past it
 	soon := now.Add(23 * time.Hour)
 	late := now.Add(25 * time.Hour)
 	const hec, afh = "/services/collector", "/amazon/ts"
@@ -237,21 +247,27 @@ func TestTimestampsDefault(t *testing.T) {
 
 	t.Run("hec", func(t *testing.T) {
 		runTSCases(t, endpoint, "tsd-hec", []tsCase{
-			{name: "old time field is kept", send: hecEvent(hec, quoted(rfc3339(old)), ``), want: old},
+			{name: "200 days ago is kept", send: hecEvent(hec, quoted(rfc3339(old)), ``), want: old},
+			{name: "more than a year ago is rejected", send: hecEvent(hec, quoted(rfc3339(tooOld)), ``), orig: rfc3339(tooOld)},
 			{name: "23h ahead is kept", send: hecEvent(hec, secs(soon), ``), want: soon},
 			{name: "25h ahead is rejected", send: hecEvent(hec, secs(late), ``), orig: secs(late)},
-			{name: "old event timestamp is kept", send: hecEvent(hec, ``, rfc3339(old)), want: old},
+			{name: "event timestamp 200 days ago is kept", send: hecEvent(hec, ``, rfc3339(old)), want: old},
+			{name: "event timestamp more than a year ago is rejected", send: hecEvent(hec, ``, rfc3339(tooOld)), orig: rfc3339(tooOld)},
 			{name: "event timestamp 25h ahead is rejected", send: hecEvent(hec, ``, rfc3339(late)), orig: rfc3339(late)},
 			{name: "event timestamp before the unix epoch is rejected", send: hecEvent(hec, ``, preEpoch), orig: preEpoch},
-			{name: "old raw timestamp is kept", send: hecRaw(hec, rfc3339(old)), want: old},
+			{name: "raw timestamp 200 days ago is kept", send: hecRaw(hec, rfc3339(old)), want: old},
+			{name: "raw timestamp more than a year ago is rejected", send: hecRaw(hec, rfc3339(tooOld)), orig: rfc3339(tooOld)},
 			{name: "raw timestamp before the unix epoch is rejected", send: hecRaw(hec, preEpoch), orig: preEpoch},
 		})
 	})
 
 	t.Run("firehose", func(t *testing.T) {
 		runTSCases(t, endpoint, "tsd-afh", []tsCase{
-			{name: "old request timestamp is kept", send: afhRecord(afh, old.UnixMilli(), ``), want: old},
-			{name: "old record timestamp is kept", send: afhRecord(afh, now.Add(-time.Hour).UnixMilli(), rfc3339(old)), want: old},
+			{name: "request 200 days ago is kept", send: afhRecord(afh, old.UnixMilli(), ``), want: old},
+			{name: "request more than a year ago is rejected", send: afhRecord(afh, tooOld.UnixMilli(), ``), orig: millis(tooOld)},
+			{name: "record 200 days ago is kept", send: afhRecord(afh, now.Add(-time.Hour).UnixMilli(), rfc3339(old)), want: old},
+			{name: "record more than a year ago falls back to the request", send: afhRecord(afh, old.UnixMilli(), rfc3339(tooOld)),
+				want: old, orig: rfc3339(tooOld)},
 			{name: "request 25h ahead is rejected", send: afhRecord(afh, late.UnixMilli(), ``), orig: millis(late)},
 			{name: "record 25h ahead falls back to the request", send: afhRecord(afh, old.UnixMilli(), rfc3339(late)), want: old, orig: rfc3339(late)},
 		})

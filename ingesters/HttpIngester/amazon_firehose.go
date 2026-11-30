@@ -68,16 +68,16 @@ type AFHRequest struct {
 	Records   []record `json:"records"`
 }
 
-// TS returns the time the request says it was generated at. It has to be after the unix epoch, within the
-// future limit we hold the HEC time field to, and inside of the timestamp window. Anything else gets NOW, with
-// the provided value handed back in orig so it can be kept on the entries. A zero timestamp is a missing one.
+// TS returns the time the request says it was generated at. It has to be inside the bounds we hold the HEC time field
+// to and inside of the timestamp window. Anything else gets NOW, with the provided value handed back in orig so it
+// can be kept on the entries. A zero timestamp is a missing one.
 func (kr AFHRequest) TS(w timegrinder.TimestampWindow) (ts time.Time, orig string) {
 	if kr.Timestamp == 0 {
 		ts = time.Now().UTC()
 		return
 	}
 	ts = time.UnixMilli(kr.Timestamp)
-	if kr.Timestamp <= 0 || !w.Valid(ts) || ts.After(time.Now().Add(hecFutureLimit(w))) {
+	if !newTSBounds(w).valid(ts) || !w.Valid(ts) {
 		ts = time.Now().UTC()
 		orig = strconv.FormatInt(kr.Timestamp, 10)
 	}
@@ -201,8 +201,7 @@ func includeAFHListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType, l
 		hcfg := routeHandler{
 			handler:    ah.handle,
 			debugPosts: v.Debug_Posts,
-			maxFuture:  hecFutureLimit(ah.timeWindow), // record timestamps get the same bounds as the request timestamp
-			minTime:    hecMinTime,
+			bounds:     newTSBounds(ah.timeWindow), // record timestamps get the same bounds as the request timestamp
 		}
 		if hcfg.tag, err = igst.NegotiateTag(v.Tag_Name); err != nil {
 			return fmt.Errorf("failed to pull tag %s %w", v.Tag_Name, err)

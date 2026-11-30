@@ -234,7 +234,7 @@ func includeHecListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType) (
 		if hh.timeWindow, err = cfg.GlobalTimestampWindow(); err != nil {
 			return fmt.Errorf("TimestampWindow is invalid %w", err)
 		}
-		hh.maxFuture = hecFutureLimit(hh.timeWindow)
+		hh.bounds = newTSBounds(hh.timeWindow)
 		if hh.auth, err = newHecAuth(v, igst); err != nil {
 			return fmt.Errorf("HEC authentication error %w", err)
 		}
@@ -252,8 +252,7 @@ func includeHecListeners(hnd *handler, igst *ingest.IngestMuxer, cfg *cfgType) (
 			paramAttacher: getAttacher(v.Attach_URL_Parameter),
 			auth:          a,
 			debugPosts:    v.Debug_Posts,
-			maxFuture:     hh.maxFuture, // the event and raw payloads get the same bounds as the time field
-			minTime:       hecMinTime,
+			bounds:        hh.bounds, // the event and raw payloads get the same bounds as the time field
 		}
 
 		if hcfg.tag, err = igst.NegotiateTag(v.Tag_Name); err != nil {

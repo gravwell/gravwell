@@ -30,16 +30,20 @@ const (
 	afhTestURL = "/firehose"
 
 	afhFarFutureRecord = "2999-01-01T00:00:00Z far future record"
-	afhFarPastRecord   = "1975-06-01T00:00:00Z far past record"
 	afhNoTSRecord      = "a record without any timestamp in it"
 
 	afhFarFutureTS = `2999-01-01T00:00:00Z` // the timestamp in afhFarFutureRecord
-	afhFarPastTS   = `1975-06-01T00:00:00Z` // the timestamp in afhFarPastRecord
 )
 
 var (
-	// afhOldTime is well in the past but still a real time, it is only out of bounds when a window says so
-	afhOldTime = time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
+	// afhOldTime is months ago, inside the default one-year limit but outside any short window
+	afhOldTime = time.Now().Add(-200 * 24 * time.Hour).Truncate(time.Millisecond).UTC()
+	// afhTooOldTime is past the default one-year limit, it is only kept when a window allows it
+	afhTooOldTime = time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
+
+	// afhOldRecordTS is the timestamp in afhOldRecord, inside the default one-year limit but outside any short window
+	afhOldRecordTS = time.Now().Add(-300 * 24 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	afhOldRecord   = afhOldRecordTS + " old record"
 
 	afhYear9999 = time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC).UnixMilli()
 	afhYear1000 = time.Date(1000, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
@@ -113,9 +117,8 @@ func TestAFHRequestTS(t *testing.T) {
 		ms   int64
 		want time.Time
 	}{
-		{"recent", 1700000000500, time.UnixMilli(1700000000500)},
-		{"old but real", afhOldTime.UnixMilli(), afhOldTime},
-		{"first millisecond", 1, time.UnixMilli(1)},
+		{"recent", time.Now().Add(-time.Hour).Truncate(time.Millisecond).UnixMilli(), time.Now().Add(-time.Hour).Truncate(time.Millisecond)},
+		{"months ago", afhOldTime.UnixMilli(), afhOldTime},
 		{"just under a day ahead", soon.UnixMilli(), soon},
 	}
 	for _, tc := range inRange {
@@ -145,6 +148,17 @@ func TestAFHRequestTS(t *testing.T) {
 		require.Empty(t, orig)
 	})
 
+	t.Run("a past window over a year widens the limit", func(t *testing.T) {
+		window := timegrinder.TimestampWindow{MaxPastDelta: 30 * 365 * 24 * time.Hour}
+		got, orig := AFHRequest{Timestamp: afhTooOldTime.UnixMilli()}.TS(window)
+		require.True(t, afhTooOldTime.Equal(got), "got %v wanted %v", got, afhTooOldTime)
+		require.Empty(t, orig)
+		// the unix epoch is still the floor
+		got, orig = AFHRequest{Timestamp: -1}.TS(window)
+		requireNow(t, got, "before the epoch")
+		require.Equal(t, `-1`, orig)
+	})
+
 	t.Run("a future window over a day raises the limit", func(t *testing.T) {
 		window := timegrinder.TimestampWindow{MaxFutureDelta: 48 * time.Hour}
 		inside := time.Now().Add(30 * time.Hour).Truncate(time.Millisecond)
@@ -162,6 +176,8 @@ func TestAFHRequestTS(t *testing.T) {
 		ms   int64
 	}{
 		{"negative", -1},
+		{"first millisecond", 1},
+		{"more than a year ago", afhTooOldTime.UnixMilli()},
 		{"year 1000", afhYear1000},
 		{"smallest value", math.MinInt64},
 		{"over a day ahead", time.Now().Add(hecMaxFuture + time.Minute).UnixMilli()},
@@ -187,11 +203,11 @@ func TestAFHTimestampWindow(t *testing.T) {
 	inWindowRecord := inWindow.Format(time.RFC3339) + " in window record"
 
 	t.Run("record timestamps outside the window are not used", func(t *testing.T) {
-		w, ents := postAFH(t, hndlr, 0, afhFarFutureRecord, afhFarPastRecord)
+		w, ents := postAFH(t, hndlr, 0, afhFarFutureRecord, afhOldRecord)
 		require.Equal(t, http.StatusOK, w.Code)
 		requireAFHNow(t, ents, 2)
 		requireOriginalTimestamp(t, ents[0], afhFarFutureTS)
-		requireOriginalTimestamp(t, ents[1], afhFarPastTS)
+		requireOriginalTimestamp(t, ents[1], afhOldRecordTS)
 	})
 
 	t.Run("request timestamp outside the window is not used", func(t *testing.T) {
@@ -204,12 +220,12 @@ func TestAFHTimestampWindow(t *testing.T) {
 	})
 
 	t.Run("a bad record timestamp does not fall back to a bad request timestamp", func(t *testing.T) {
-		w, ents := postAFH(t, hndlr, afhYear9999, afhFarFutureRecord, afhFarPastRecord, afhNoTSRecord)
+		w, ents := postAFH(t, hndlr, afhYear9999, afhFarFutureRecord, afhOldRecord, afhNoTSRecord)
 		require.Equal(t, http.StatusOK, w.Code)
 		requireAFHNow(t, ents, 3)
 		// the record timestamp is the one that is kept, the request timestamp only when the record had none
 		requireOriginalTimestamp(t, ents[0], afhFarFutureTS)
-		requireOriginalTimestamp(t, ents[1], afhFarPastTS)
+		requireOriginalTimestamp(t, ents[1], afhOldRecordTS)
 		requireOriginalTimestamp(t, ents[2], strconv.FormatInt(afhYear9999, 10))
 	})
 
@@ -230,7 +246,7 @@ func TestAFHTimestampWindow(t *testing.T) {
 
 	t.Run("window still applies after a hot reload", func(t *testing.T) {
 		require.NoError(t, hndlr.hotReload(newAFHTestConfig(t, "24h", "1h", false)))
-		w, ents := postAFH(t, hndlr, afhYear9999, afhFarFutureRecord, afhFarPastRecord, afhNoTSRecord)
+		w, ents := postAFH(t, hndlr, afhYear9999, afhFarFutureRecord, afhOldRecord, afhNoTSRecord)
 		require.Equal(t, http.StatusOK, w.Code)
 		requireAFHNow(t, ents, 3)
 	})
@@ -240,7 +256,7 @@ func TestAFHTimestampWindow(t *testing.T) {
 func TestAFHTimestampOneSidedWindow(t *testing.T) {
 	t.Run("past only", func(t *testing.T) {
 		hndlr := newAFHTestHandler(t, newAFHTestConfig(t, "24h", "", false))
-		w, ents := postAFH(t, hndlr, afhOldTime.UnixMilli(), afhFarPastRecord, afhNoTSRecord)
+		w, ents := postAFH(t, hndlr, afhOldTime.UnixMilli(), afhOldRecord, afhNoTSRecord)
 		require.Equal(t, http.StatusOK, w.Code)
 		requireAFHNow(t, ents, 2)
 	})
@@ -250,11 +266,15 @@ func TestAFHTimestampOneSidedWindow(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code)
 		requireAFHNow(t, ents, 2)
 
-		// nothing is holding back the past
+		// the default one-year limit still holds back the past
 		w, ents = postAFH(t, hndlr, afhOldTime.UnixMilli(), afhNoTSRecord)
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Len(t, ents, 1)
 		require.True(t, afhOldTime.Equal(ents[0].TS.StandardTime()), "got %v wanted %v", ents[0].TS, afhOldTime)
+		w, ents = postAFH(t, hndlr, afhTooOldTime.UnixMilli(), afhNoTSRecord)
+		require.Equal(t, http.StatusOK, w.Code)
+		requireAFHNow(t, ents, 1)
+		requireOriginalTimestamp(t, ents[0], strconv.FormatInt(afhTooOldTime.UnixMilli(), 10))
 	})
 }
 
@@ -264,12 +284,26 @@ func TestAFHTimestampNoWindow(t *testing.T) {
 	hndlr := newAFHTestHandler(t, newAFHTestConfig(t, "", "", false))
 
 	t.Run("old timestamps are kept", func(t *testing.T) {
-		w, ents := postAFH(t, hndlr, afhOldTime.UnixMilli(), afhFarPastRecord, afhNoTSRecord)
+		w, ents := postAFH(t, hndlr, afhOldTime.UnixMilli(), afhOldRecord, afhNoTSRecord)
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Len(t, ents, 2)
-		want := time.Date(1975, time.June, 1, 0, 0, 0, 0, time.UTC)
+		want, err := time.Parse(time.RFC3339, afhOldRecordTS)
+		require.NoError(t, err)
 		require.True(t, want.Equal(ents[0].TS.StandardTime()), "got %v wanted %v", ents[0].TS, want)
 		require.True(t, afhOldTime.Equal(ents[1].TS.StandardTime()), "got %v wanted %v", ents[1].TS, afhOldTime)
+	})
+
+	t.Run("more than a year ago is not used", func(t *testing.T) {
+		w, ents := postAFH(t, hndlr, afhTooOldTime.UnixMilli(), afhNoTSRecord)
+		require.Equal(t, http.StatusOK, w.Code)
+		requireAFHNow(t, ents, 1)
+		requireOriginalTimestamp(t, ents[0], strconv.FormatInt(afhTooOldTime.UnixMilli(), 10))
+
+		w, ents = postAFH(t, hndlr, afhOldTime.UnixMilli(), afhTooOldTime.Format(time.RFC3339)+" too old")
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Len(t, ents, 1)
+		require.True(t, afhOldTime.Equal(ents[0].TS.StandardTime()), "got %v wanted %v", ents[0].TS, afhOldTime)
+		requireOriginalTimestamp(t, ents[0], afhTooOldTime.Format(time.RFC3339))
 	})
 
 	t.Run("record timestamp over a day ahead falls back to the request timestamp", func(t *testing.T) {
@@ -334,7 +368,7 @@ func TestAFHIgnoreTimestamps(t *testing.T) {
 	for _, window := range []string{"", "24h"} {
 		hndlr := newAFHTestHandler(t, newAFHTestConfig(t, window, "", true))
 		for _, ms := range []int64{0, recent.UnixMilli(), afhYear9999, afhYear1000, afhOldTime.UnixMilli()} {
-			for _, rec := range []string{afhFarFutureRecord, afhFarPastRecord, afhNoTSRecord, recentRecord} {
+			for _, rec := range []string{afhFarFutureRecord, afhOldRecord, afhNoTSRecord, recentRecord} {
 				w, ents := postAFH(t, hndlr, ms, rec)
 				require.Equal(t, http.StatusOK, w.Code)
 				requireAFHNow(t, ents, 1)
@@ -347,13 +381,14 @@ func TestAFHIgnoreTimestamps(t *testing.T) {
 // TestAFHOriginalTimestamp checks that an entry carries the provided timestamp that we did not use, the record
 // timestamp when it had one and the request timestamp when it needed that, and that nothing else does.
 func TestAFHOriginalTimestamp(t *testing.T) {
-	inRecord := time.Date(1975, time.June, 1, 0, 0, 0, 0, time.UTC)
+	inRecord, err := time.Parse(time.RFC3339, afhOldRecordTS)
+	require.NoError(t, err)
 
 	t.Run("no window", func(t *testing.T) {
 		hndlr := newAFHTestHandler(t, newAFHTestConfig(t, "", "", false))
 		for _, ms := range []int64{afhYear9999, afhYear1000, time.Now().Add(hecMaxFuture + time.Minute).UnixMilli(), -1,
 			math.MaxInt64, math.MinInt64} {
-			w, ents := postAFH(t, hndlr, ms, afhNoTSRecord, afhFarPastRecord, afhNoTSRecord)
+			w, ents := postAFH(t, hndlr, ms, afhNoTSRecord, afhOldRecord, afhNoTSRecord)
 			require.Equal(t, http.StatusOK, w.Code)
 			requireAFHNow(t, []*entry.Entry{ents[0], ents[2]}, 2)
 			requireOriginalTimestamp(t, ents[0], strconv.FormatInt(ms, 10))
@@ -367,7 +402,7 @@ func TestAFHOriginalTimestamp(t *testing.T) {
 	t.Run("usable or missing request timestamp", func(t *testing.T) {
 		hndlr := newAFHTestHandler(t, newAFHTestConfig(t, "", "", false))
 		for _, ms := range []int64{0, afhOldTime.UnixMilli(), time.Now().UnixMilli()} {
-			w, ents := postAFH(t, hndlr, ms, afhNoTSRecord, afhFarPastRecord)
+			w, ents := postAFH(t, hndlr, ms, afhNoTSRecord, afhOldRecord)
 			require.Equal(t, http.StatusOK, w.Code)
 			require.Len(t, ents, 2)
 			requireNoOriginalTimestamp(t, ents[0])
@@ -451,8 +486,8 @@ func TestAFHCustomTimeFormat(t *testing.T) {
 		"dotted": {Format: "2006.01.02 15h04m05s", Regex: `\d{4}\.\d{2}\.\d{2} \d{2}h\d{2}m\d{2}s`},
 	}
 	hndlr := newAFHTestHandler(t, cfg)
-	want := time.Date(2023, time.November, 14, 22, 13, 20, 0, time.UTC)
-	w, ents := postAFH(t, hndlr, afhOldTime.UnixMilli(), "2023.11.14 22h13m20s custom format")
+	want := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	w, ents := postAFH(t, hndlr, afhOldTime.UnixMilli(), want.Format("2006.01.02 15h04m05s")+" custom format")
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Len(t, ents, 1)
 	require.True(t, want.Equal(ents[0].TS.StandardTime()), "got %v wanted %v", ents[0].TS, want)
@@ -477,4 +512,18 @@ func TestAFHServeHTTP(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, serve(afhTestURL, ""))
 	require.Equal(t, http.StatusUnauthorized, serve(afhTestURL, "wrong"))
 	require.Equal(t, http.StatusInsufficientStorage, serve(afhTestURL, "token"))
+}
+
+// TestAFHWidePastWindow checks that a configured past delta over a year widens the past limit, and that the unix
+// epoch is still the floor.
+func TestAFHWidePastWindow(t *testing.T) {
+	hndlr := newAFHTestHandler(t, newAFHTestConfig(t, "262800h", "", false))
+	w, ents := postAFH(t, hndlr, afhTooOldTime.UnixMilli(), afhNoTSRecord, "1960-06-15T12:00:00Z pre epoch")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Len(t, ents, 2)
+	for _, e := range ents {
+		require.True(t, afhTooOldTime.Equal(e.TS.StandardTime()), "got %v wanted %v", e.TS, afhTooOldTime)
+	}
+	requireNoOriginalTimestamp(t, ents[0])
+	requireOriginalTimestamp(t, ents[1], `1960-06-15T12:00:00Z`)
 }
