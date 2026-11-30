@@ -863,7 +863,7 @@ func build() action.Pair {
 					types.DashboardRead, types.TemplateRead, types.ActionableRead,
 					types.ScheduleRead, types.ResourceRead, types.MacroRead,
 					types.ExtractorRead, types.FileRead, types.PlaybookRead,
-					types.LibraryRead, types.AlertRead},
+					types.SavedQueryRead, types.AlertRead},
 				XPermissions: []types.Capability{types.KitBuild},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {

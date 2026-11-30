@@ -52,8 +52,8 @@ func listAction() action.Pair {
 		nil,
 		scaffoldlist.Options{
 			Requirements: annotations.Requirements{
-				IPermissions: []types.Capability{types.LibraryRead},
-				XPermissions: []types.Capability{types.LibraryRead},
+				IPermissions: []types.Capability{types.SavedQueryRead},
+				XPermissions: []types.Capability{types.SavedQueryRead},
 			},
 			DefaultColumns: []string{"CommonFields.ID", "CommonFields.Name", "CommonFields.Description", "Query"},
 		})
@@ -83,8 +83,8 @@ func create() action.Pair {
 			return result.ID, "", err
 		}, scaffoldcreate.Options{
 			Requirements: annotations.Requirements{
-				IPermissions: []types.Capability{types.LibraryWrite},
-				XPermissions: []types.Capability{types.LibraryWrite},
+				IPermissions: []types.Capability{types.SavedQueryWrite},
+				XPermissions: []types.Capability{types.SavedQueryWrite},
 			}})
 }
 
@@ -147,8 +147,8 @@ func edit() action.Pair {
 	return scaffoldedit.NewEditAction("saved query", "saved queries", cfg, funcs,
 		scaffoldedit.Options{
 			Requirements: annotations.Requirements{
-				IPermissions: []types.Capability{types.LibraryRead, types.LibraryWrite},
-				XPermissions: []types.Capability{types.LibraryRead, types.LibraryWrite},
+				IPermissions: []types.Capability{types.SavedQueryRead, types.SavedQueryWrite},
+				XPermissions: []types.Capability{types.SavedQueryRead, types.SavedQueryWrite},
 			}})
 }
 
@@ -171,8 +171,8 @@ func delete() action.Pair {
 		}, scaffolddelete.Options{
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 			Requirements: annotations.Requirements{
-				IPermissions: []types.Capability{types.LibraryRead, types.LibraryWrite},
-				XPermissions: []types.Capability{types.LibraryWrite},
+				IPermissions: []types.Capability{types.SavedQueryRead, types.SavedQueryWrite},
+				XPermissions: []types.Capability{types.SavedQueryWrite},
 			},
 		})
 }
@@ -192,8 +192,8 @@ func show() action.Pair {
 		scaffold.BasicOptions{
 			Aliases: []string{"print", "get"},
 			Requirements: annotations.Requirements{
-				IPermissions: []types.Capability{types.LibraryRead},
-				XPermissions: []types.Capability{types.LibraryRead},
+				IPermissions: []types.Capability{types.SavedQueryRead},
+				XPermissions: []types.Capability{types.SavedQueryRead},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				if fs.NArg() != 1 {
