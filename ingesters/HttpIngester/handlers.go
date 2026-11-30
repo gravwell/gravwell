@@ -46,6 +46,9 @@ type routeHandler struct {
 	ignoreTs      bool
 	tag           entry.EntryTag
 	tg            *timegrinder.TimeGrinder
+	bounds        tsBounds                 // a timestamp from the data outside of these is not used, the zero value allows anything
+	unwindowed    *timegrinder.TimeGrinder // tg without its window, used to report a rejected timestamp, nil to not report
+	rejects       *tsRejectLog             // warns about replaced timestamps, nil to stay quiet
 	handler       handleFunc
 	auth          authHandler
 	pproc         *processors.ProcessorSet
@@ -290,14 +293,54 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rh.handle(h, w, r, rdr)
 }
+
+// setTimegrinders sets tg, built by newTG with the window, and the unwindowed copy used to report rejections.
+func (rh *routeHandler) setTimegrinders(window timegrinder.TimestampWindow, newTG func(timegrinder.TimestampWindow) (*timegrinder.TimeGrinder, error)) (err error) {
+	if rh.tg, err = newTG(window); err != nil || !window.Enabled() {
+		rh.unwindowed = rh.tg
+		return
+	}
+	rh.unwindowed, err = newTG(timegrinder.TimestampWindow{})
+	return
+}
+
+// extractTS pulls a timestamp out of data, one outside of the route's bounds is treated as not found.
+// When the route reports them, rejected is the text of a timestamp that the bounds or the window would not take.
+func (rh routeHandler) extractTS(data []byte) (ts time.Time, ok bool, rejected string, err error) {
+	if rh.tg == nil {
+		return
+	}
+	if rh.unwindowed != nil && rh.unwindowed != rh.tg {
+		// look without the window first so that data with no timestamp in it is only scanned once
+		if ts, ok, err = rh.unwindowed.Extract(data); err != nil || !ok || (rh.tg.TSWindow.Valid(ts) && rh.bounds.valid(ts)) {
+			return
+		}
+		// the first timestamp was rejected, the windowed grinder may still find a later one it takes
+	}
+	if ts, ok, err = rh.tg.Extract(data); err != nil || (!ok && rh.unwindowed == rh.tg) {
+		return // with no window, nothing found means nothing was rejected
+	} else if ok && rh.bounds.valid(ts) {
+		return
+	}
+	ok = false
+	if rh.unwindowed != nil {
+		// this is the first timestamp in the data, with several it may not be the one that was rejected
+		if _, _, start, end, hit := rh.unwindowed.DebugMatch(data); hit {
+			rejected = string(data[start:min(end, start+hecMaxOriginalTimestamp)])
+		}
+	}
+	return
+}
+
 func (h *handler) handleEntry(cfg routeHandler, b []byte, ip net.IP, tag entry.EntryTag) (err error) {
 	var ts entry.Timestamp
+	var rejected string
 	if cfg.ignoreTs || cfg.tg == nil {
 		ts = entry.Now()
 	} else {
 		var hts time.Time
 		var ok bool
-		if hts, ok, err = cfg.tg.Extract(b); err != nil {
+		if hts, ok, rejected, err = cfg.extractTS(b); err != nil {
 			h.lgr.Warn("catastrophic error from timegrinder", log.KVErr(err))
 			ts = entry.Now()
 		} else if !ok {
@@ -313,6 +356,10 @@ func (h *handler) handleEntry(cfg routeHandler, b []byte, ip net.IP, tag entry.E
 		Data: b,
 	}
 	cfg.paramAttacher.attach(&e)
+	if rejected != `` {
+		e.AddEnumeratedValueEx(hecOriginalTimestampEV, rejected) // a timestamp in the data that we did not use
+		cfg.rejects.note(h.lgr, rejected)
+	}
 	debugout("Handling: %+v\n", e)
 	if err = cfg.pproc.ProcessContext(&e, exitCtx); err != nil {
 		h.lgr.Error("failed to send entry", log.KVErr(err))
