@@ -48,7 +48,9 @@ jobs:
 
     # Needed by the CGO_ENABLED=1 networkLog passes below.
     - name: Install libpcap
-      run: sudo apt-get install -y libpcap-dev
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libpcap-dev
 
     # The script keeps these in shell variables; steps get their own shell, so
     # stash them in the environment instead.
