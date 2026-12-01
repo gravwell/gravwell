@@ -43,8 +43,10 @@ const (
 	ActionableWrite    Capability = 17
 	MacroRead          Capability = 18
 	MacroWrite         Capability = 19
-	LibraryRead        Capability = 20
-	LibraryWrite       Capability = 21
+	LibraryRead        Capability = 20 // Legacy name
+	SavedQueryRead     Capability = 20
+	LibraryWrite       Capability = 21 // Legacy name
+	SavedQueryWrite    Capability = 21
 	ExtractorRead      Capability = 22
 	ExtractorWrite     Capability = 23
 	FileRead           Capability = 24
@@ -103,7 +105,8 @@ const (
 	MacrosCat         = `Macros`
 	NotificationsCat  = `Notifications`
 	PlaybooksCat      = `Playbooks`
-	QueryLibraryCat   = `Query Library`
+	QueryLibraryCat   = SavedQueriesCat // Legacy name
+	SavedQueriesCat   = `Saved Queries`
 	ResourcesCat      = `Resources`
 	AutomationsCat    = `Automations`
 	TemplatesCat      = `Templates`
@@ -300,10 +303,10 @@ func (c Capability) Name() string {
 		return `MacroRead`
 	case MacroWrite:
 		return `MacroWrite`
-	case LibraryRead:
-		return `LibraryRead`
-	case LibraryWrite:
-		return `LibraryWrite`
+	case SavedQueryRead:
+		return `SavedQueryRead`
+	case SavedQueryWrite:
+		return `SavedQueryWrite`
 	case ExtractorRead:
 		return `ExtractorRead`
 	case ExtractorWrite:
@@ -449,10 +452,10 @@ func (c Capability) Category() CapabilityCategory {
 	case PlaybookWrite:
 		return PlaybooksCat
 
-	case LibraryRead:
-		return QueryLibraryCat
-	case LibraryWrite:
-		return QueryLibraryCat
+	case SavedQueryRead:
+		return SavedQueriesCat
+	case SavedQueryWrite:
+		return SavedQueriesCat
 
 	case ResourceRead:
 		return ResourcesCat
@@ -567,9 +570,13 @@ func (c *Capability) Parse(v string) (err error) {
 	case `macrowrite`:
 		*c = MacroWrite
 	case `libraryread`:
-		*c = LibraryRead
+		fallthrough
+	case `savedqueryread`:
+		*c = SavedQueryRead
 	case `librarywrite`:
-		*c = LibraryWrite
+		fallthrough
+	case `savedquerywrite`:
+		*c = SavedQueryWrite
 	case `extractorread`:
 		*c = ExtractorRead
 	case `extractorwrite`:
@@ -693,10 +700,10 @@ func (c Capability) String() string {
 		return `Macro Read`
 	case MacroWrite:
 		return `Macro Write`
-	case LibraryRead:
-		return `Search Library Read`
-	case LibraryWrite:
-		return `Search Library Write`
+	case SavedQueryRead:
+		return `Saved Query Read`
+	case SavedQueryWrite:
+		return `Saved Query Write`
 	case ExtractorRead:
 		return `Extractor Read`
 	case ExtractorWrite:
@@ -814,10 +821,10 @@ func (c Capability) Description() string {
 		return `User can read and use macros`
 	case MacroWrite:
 		return `User can create and modify macros`
-	case LibraryRead:
-		return `User can view and execute search library queries`
-	case LibraryWrite:
-		return `User can create and modify search library queries`
+	case SavedQueryRead:
+		return `User can view and execute saved queries`
+	case SavedQueryWrite:
+		return `User can create and modify saved queries`
 	case ExtractorRead:
 		return `User can view and use auto extractors`
 	case ExtractorWrite:
