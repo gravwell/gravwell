@@ -487,6 +487,8 @@ func TestCapabilityLegacyNames(t *testing.T) {
 		{`PivotWrite`, `ActionableWrite`, ActionableWrite},
 		{`LibraryRead`, `SavedQueryRead`, SavedQueryRead},
 		{`LibraryWrite`, `SavedQueryWrite`, SavedQueryWrite},
+		{`SOAREmail`, `Email`, Email},
+		{`SOARLibs`, `AnkoLibs`, AnkoLibs},
 	}
 	for _, tt := range tests {
 		for _, name := range []string{tt.legacy, tt.current} {
