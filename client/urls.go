@@ -171,6 +171,7 @@ const (
 	LIST_FILES_URL                        = "/api/list/files"
 	FILES_ID_URL                          = "/api/files/%s"
 	FILES_ID_CONTENT_URL                  = "/api/files/%s/content"
+	FILES_ID_CLONE_URL                    = "/api/files/%s/clone"
 	SAVED_QUERIES_URL                     = "/api/saved-queries"
 	SAVED_QUERIES_ID_URL                  = "/api/saved-queries/%s"
 	LIST_SAVED_QUERIES_URL                = "/api/list/saved-queries"
@@ -599,6 +600,10 @@ func filesIdUrl(id string) string {
 
 func filesIdContentUrl(id string) string {
 	return fmt.Sprintf(FILES_ID_CONTENT_URL, id)
+}
+
+func filesIdCloneUrl(id string) string {
+	return fmt.Sprintf(FILES_ID_CLONE_URL, id)
 }
 
 func savedQueriesUrl() string {
