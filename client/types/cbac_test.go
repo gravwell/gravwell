@@ -474,3 +474,50 @@ func testGetAllCaps() (cs CapabilitySet) {
 	}
 	return
 }
+
+// TestCapabilityLegacyNames checks that renamed capabilities still parse from
+// their legacy names, and that the current name is the one we emit.
+func TestCapabilityLegacyNames(t *testing.T) {
+	tests := []struct {
+		legacy  string
+		current string
+		want    Capability
+	}{
+		{`PivotRead`, `ActionableRead`, ActionableRead},
+		{`PivotWrite`, `ActionableWrite`, ActionableWrite},
+		{`LibraryRead`, `SavedQueryRead`, SavedQueryRead},
+		{`LibraryWrite`, `SavedQueryWrite`, SavedQueryWrite},
+		{`SOAREmail`, `Email`, Email},
+		{`SOARLibs`, `AnkoLibs`, AnkoLibs},
+	}
+	for _, tt := range tests {
+		for _, name := range []string{tt.legacy, tt.current} {
+			var c Capability
+			if err := c.Parse(name); err != nil {
+				t.Fatalf("Parse(%q): %v", name, err)
+			}
+			if c != tt.want {
+				t.Fatalf("Parse(%q) = %d, want %d", name, c, tt.want)
+			}
+			if got := c.Name(); got != tt.current {
+				t.Fatalf("Parse(%q).Name() = %q, want %q", name, got, tt.current)
+			}
+		}
+	}
+
+	// grants that use the legacy names resolve to the same set
+	legacy, err := CapabilityState{Grants: []string{`LibraryRead`, `LibraryWrite`}}.CapabilitySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := (&CBACRules{Capabilities: legacy}).CapabilityState()
+	if !checkVals(st.Grants, []string{`SavedQueryRead`, `SavedQueryWrite`}) {
+		t.Fatalf("legacy grants exported as %v", st.Grants)
+	}
+
+	for _, c := range []Capability{SavedQueryRead, SavedQueryWrite} {
+		if cat := c.Category(); cat != SavedQueriesCat {
+			t.Fatalf("%s category = %q, want %q", c.Name(), cat, SavedQueriesCat)
+		}
+	}
+}
