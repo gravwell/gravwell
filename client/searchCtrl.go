@@ -1210,3 +1210,11 @@ func (s *Search) SearchRange() (start, end time.Time) {
 	start, end = s.start, s.end
 	return
 }
+
+// ResolveTimeRange evaluates a timeframe into the instants it means now, without
+// launching a search. A timeframe that can't be evaluated is not an error: check
+// the result's Status.
+func (c *Client) ResolveTimeRange(tf types.RangeTimeframe) (types.ResolveTimeRangeResponse, error) {
+	req := types.ResolveTimeRangeRequest{Timeframe: &tf}
+	return c.post[types.ResolveTimeRangeRequest, types.ResolveTimeRangeResponse](resolveTimeRangeUrl(), &req)
+}

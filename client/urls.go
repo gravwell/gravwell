@@ -206,6 +206,8 @@ const (
 	SECRETS_ID_VALUE_URL                  = `/api/secrets/%s/value`
 	SECRETS_ID_FULL_URL                   = `/api/secrets/%s/full`
 	INFO_SETTINGS_URL                     = `/api/info/settings`
+	INFO_TIME_ZONES_URL                   = `/api/info/time-zones`
+	RESOLVE_TIME_RANGE_URL                = `/api/resolve/time-range`
 	INGESTERS_TRACKING_URL                = `/api/ingesters/tracking`
 	INGESTERS_CONTROL_URL                 = `/api/ingesters/control`
 	ALERTS_URL                            = `/api/alerts`
@@ -735,4 +737,12 @@ func mfaRecoveryCodesGenerateUrl() string {
 
 func userPreferencesIdUrl(id string) string {
 	return fmt.Sprintf(USER_PREFERENCES_ID_URL, id)
+}
+
+func infoTimeZonesUrl() string {
+	return INFO_TIME_ZONES_URL
+}
+
+func resolveTimeRangeUrl() string {
+	return RESOLVE_TIME_RANGE_URL
 }
