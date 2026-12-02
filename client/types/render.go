@@ -761,11 +761,11 @@ func (rr *ResultsRequestStatsOver) UnmarshalJSONFrom(dec *jsontext.Decoder) erro
 
 func (rr ResultsResponse) MarshalJSON() ([]byte, error) {
 	if rr.Table != nil {
-		return json.Marshal(rr.Table)
+		return json.Marshal(rr.Table, jsoncompat.Opts)
 	}
 
 	if rr.Graph != nil {
-		return json.Marshal(rr.Graph)
+		return json.Marshal(rr.Graph, jsoncompat.Opts)
 	}
 
 	return nil, ErrResultsResponseInvalid
