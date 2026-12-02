@@ -54,6 +54,12 @@ func (c *Client) getGuiSettings() (types.GUISettings, error) {
 
 }
 
+// GetTimeZones returns the IANA time zone names that the backend accepts in a
+// timeframe's Timezone.
+func (c *Client) GetTimeZones() (types.TimeZoneList, error) {
+	return c.get[types.TimeZoneList](infoTimeZonesUrl())
+}
+
 // MySessions returns an array of the current user's sessions.
 func (c *Client) MySessions() ([]types.Session, error) {
 	if c.userDetails.ID == 0 {
