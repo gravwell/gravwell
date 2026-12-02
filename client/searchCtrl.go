@@ -1213,8 +1213,12 @@ func (s *Search) SearchRange() (start, end time.Time) {
 
 // ResolveTimeRange evaluates a timeframe into the instants it means now, without
 // launching a search. A timeframe that can't be evaluated is not an error: check
-// the result's Status.
+// the result's Status. An unset Kind defaults to TimeframeKindRange.
 func (c *Client) ResolveTimeRange(tf types.RangeTimeframe) (types.ResolveTimeRangeResponse, error) {
+	if tf.Kind == "" {
+		tf.Kind = types.TimeframeKindRange
+	}
+
 	req := types.ResolveTimeRangeRequest{Timeframe: &tf}
 	return c.post[types.ResolveTimeRangeRequest, types.ResolveTimeRangeResponse](resolveTimeRangeUrl(), &req)
 }
