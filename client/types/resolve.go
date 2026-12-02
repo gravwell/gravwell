@@ -15,30 +15,38 @@ import "time"
 // It does not change which instants Start and End mean. Nil means each viewer's own
 // zone is used, and it is written as null.
 type RangeTimeframe struct {
-	Kind     string
+	Kind     TimeframeKind
 	Start    string
 	End      string
 	Timezone *string
 }
 
-// RangeTimeframeKind is the Kind of a RangeTimeframe.
-const RangeTimeframeKind = "range"
+// TimeframeKind is the discriminator for a timeframe. A RangeTimeframe's Kind is
+// always TimeframeKindRange.
+type TimeframeKind string
+
+const (
+	TimeframeKindRange TimeframeKind = "range"
+)
 
 // ResolveTimeRangeRequest is the body of a request to resolve a timeframe.
 type ResolveTimeRangeRequest struct {
 	Timeframe *RangeTimeframe
 }
 
-// Status values for ResolveTimeRangeResponse.
+// ResolveTimeRangeStatus is the discriminator for ResolveTimeRangeResponse.
+type ResolveTimeRangeStatus string
+
 const (
-	ResolveStatusResolved = "resolved"
-	ResolveStatusFailed   = "failed"
+	ResolveTimeRangeStatusResolved ResolveTimeRangeStatus = "resolved"
+	ResolveTimeRangeStatusFailed   ResolveTimeRangeStatus = "failed"
 )
 
-// ResolveTimeRangeResponse is the result of resolving a timeframe. A resolved
-// result has Start and End, in UTC. A failed result has Error.
+// ResolveTimeRangeResponse is the result of resolving a timeframe. It is a flattened
+// representation of the API's discriminated union: Start and End are set, in UTC, when
+// Status is "resolved", and Error is set when Status is "failed".
 type ResolveTimeRangeResponse struct {
-	Status string
+	Status ResolveTimeRangeStatus
 	Start  *time.Time `json:",omitempty"`
 	End    *time.Time `json:",omitempty"`
 	Error  string     `json:",omitempty"`

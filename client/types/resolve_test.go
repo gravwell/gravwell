@@ -24,13 +24,13 @@ func TestRangeTimeframeJSON(t *testing.T) {
 		v    any
 		want string
 	}{
-		{"nil zone is null", RangeTimeframe{Kind: RangeTimeframeKind, Start: "NOW-1h", End: "NOW"},
+		{"nil zone is null", RangeTimeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"},
 			`{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":null}`},
-		{"zone", RangeTimeframe{Kind: RangeTimeframeKind, Start: "NOW-1h", End: "NOW", Timezone: &denver},
+		{"zone", RangeTimeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: &denver},
 			`{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":"America/Denver"}`},
-		{"resolved", ResolveTimeRangeResponse{Status: ResolveStatusResolved, Start: &start, End: &end},
+		{"resolved", ResolveTimeRangeResponse{Status: ResolveTimeRangeStatusResolved, Start: &start, End: &end},
 			`{"Status":"resolved","Start":"2026-10-07T14:04:05Z","End":"2026-10-07T15:04:05Z"}`},
-		{"failed", ResolveTimeRangeResponse{Status: ResolveStatusFailed, Error: "End: bad"},
+		{"failed", ResolveTimeRangeResponse{Status: ResolveTimeRangeStatusFailed, Error: "End: bad"},
 			`{"Status":"failed","Error":"End: bad"}`},
 	}
 	for _, tt := range tests {
