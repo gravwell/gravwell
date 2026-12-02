@@ -66,10 +66,22 @@ type KitItem struct {
 	ID          string // Unique
 	Hash        string
 
-	// The fields below may be set depending on the type.
+	// The fields below may be set depending on the type. Fields which do
+	// not apply to an item's type hold their zero value.
 	DefaultDeploymentRules AutomationDeployConfig // set by automations (scripts, scheduled searches, flows)
 	Tags                   []string               // set by AXes
-	LicenseText            string                 `json:",omitempty"` // used for the License type
+	LicenseText            string                 // used for the License type
+
+	// The fields below describe the item's contents. The webserver fills
+	// them in from the packed item when a kit is staged, so a kit manifest
+	// does not need them.
+	Module      string      // AX: the extraction module
+	Size        uint64      // file, resource: size of the contents in bytes
+	ContentType string      // file, resource: MIME type of the contents
+	Expansion   string      // macro: the macro's expansion
+	Schedule    string      // scheduled search, scheduled script, flow: cron schedule
+	Duration    int64       // scheduled search: how many seconds back to search (negative)
+	Search      *Searchable // scheduled search: the search to run; nil for every other type
 }
 
 func (ki KitItem) Validate() error {
