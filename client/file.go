@@ -189,6 +189,14 @@ func (c *Client) ListAllFiles(opts types.QueryOptions) (ret types.FileListRespon
 	return c.post[types.QueryOptions, types.FileListResponse](LIST_FILES_URL, &opts)
 }
 
+// CloneFile creates a copy of an existing file (specified by ID) with the
+// Name field set to the newName parameter. An empty newName has the server
+// name the copy "Copy of <original name>". The copy shares the original's
+// contents and records the original's ID as its ParentID.
+func (c *Client) CloneFile(id string, newName string) (types.File, error) {
+	return c.post[cloneRequest, types.File](filesIdCloneUrl(id), &cloneRequest{Name: newName})
+}
+
 // DeleteFile removes a file by ID by marking it deleted in the database.
 func (c *Client) DeleteFile(id string) error {
 	return c.delete(filesIdUrl(id))
