@@ -30,7 +30,7 @@ const (
 	LOGIN_MFA_URL                         = `/api/login/mfa`
 	MFA_TOTP_SETUP_URL                    = `/api/mfa/totp/setup`
 	MFA_TOTP_CLEAR_URL                    = `/api/mfa/totp/clear`
-	MFA_RECOVERY_CODES_GENERATE_URL       = "/api/mfa/recovery-codes/generate"
+	MFA_RECOVERY_CODES_GENERATE_URL       = "/api/mfa/recovery-codes"
 	LOGIN_TEMPORARY_TOKEN_URL             = `/api/login/temporary-token`
 	LOGIN_REFRESH_TOKEN_URL               = `/api/login/refresh-token`
 	SELF_URL                              = `/api/self`
@@ -58,7 +58,7 @@ const (
 	USERS_ID_PASSWORD_URL                 = `/api/users/%d/password`
 	USERS_ID_GROUPS_URL                   = `/api/users/%d/groups`
 	USERS_ID_GROUPS_GROUP_ID_URL          = `/api/users/%d/groups/%d`
-	USERS_ID_MFA_CLEAR_URL                = `/api/users/%d/mfa/clear`
+	USERS_ID_MFA_CLEAR_URL                = `/api/users/%d/mfa`
 	WS_STATS_URL                          = `/api/ws/stats`
 	WS_SEARCH_URL                         = `/api/ws/search`
 	WS_ATTACH_ID_URL                      = `/api/ws/attach/%s`
