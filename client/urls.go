@@ -31,7 +31,6 @@ const (
 	MFA_TOTP_SETUP_URL                    = `/api/mfa/totp/setup`
 	MFA_TOTP_CLEAR_URL                    = `/api/mfa/totp/clear`
 	MFA_RECOVERY_CODES_GENERATE_URL       = "/api/mfa/recovery-codes"
-	LOGIN_TEMPORARY_TOKEN_URL             = `/api/login/temporary-token`
 	LOGIN_REFRESH_TOKEN_URL               = `/api/login/refresh-token`
 	SELF_URL                              = `/api/self`
 	STATS_SYSTEM_DESCRIPTION_URL          = `/api/stats/system-description`
@@ -52,7 +51,6 @@ const (
 	USERS_ID_LOCK_URL                     = `/api/users/%d/lock`
 	USERS_ID_LOCKED_URL                   = `/api/users/%d/locked`
 	USERS_ID_PREFERENCES_URL              = `/api/users/%d/preferences`
-	USERS_ID_ADMIN_URL                    = `/api/users/%d/admin`
 	USERS_ID_SU_URL                       = `/api/users/%d/su`
 	USERS_ID_SESSIONS_URL                 = `/api/users/%d/sessions`
 	USERS_ID_PASSWORD_URL                 = `/api/users/%d/password`
@@ -216,7 +214,6 @@ const (
 	ALERTS_ID_URL                         = `/api/alerts/%s`
 	ALERTS_ID_SAMPLE_URL                  = `/api/alerts/%s/sample`
 	VALIDATE_ALERT_DISPATCHER_URL         = `/api/validate/alert-dispatcher`
-	VALIDATE_ALERT_CONSUMER_URL           = `/api/validate/alert-consumer`
 	USER_PREFERENCES_URL                  = `/api/user-preferences`
 	LIST_USER_PREFERENCES_URL             = `/api/list/user-preferences`
 	USER_PREFERENCES_ID_URL               = `/api/user-preferences/%s`
@@ -239,10 +236,6 @@ func usersIdLockUrl(id int32) string {
 
 func usersIdLockedUrl(id int32) string {
 	return fmt.Sprintf(USERS_ID_LOCKED_URL, id)
-}
-
-func usersIdAdminUrl(id int32) string {
-	return fmt.Sprintf(USERS_ID_ADMIN_URL, id)
 }
 
 func usersIdSuUrl(id int32) string {
@@ -706,10 +699,6 @@ func alertsIdSampleUrl(id string) string {
 
 func validateAlertDispatcherUrl() string {
 	return VALIDATE_ALERT_DISPATCHER_URL
-}
-
-func validateAlertConsumerUrl() string {
-	return VALIDATE_ALERT_CONSUMER_URL
 }
 
 func mfaTotpSetupUrl() string {
