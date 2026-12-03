@@ -165,20 +165,6 @@ type AlertDispatcherValidateResponse struct {
 	ValidationErrors []AlertDispatcherValidateError
 }
 
-// AlertConsumerValidateRequest - Request to validate the given consumer for use with an alert
-type AlertConsumerValidateRequest struct {
-	Consumer AlertConsumer
-
-	Alert Alert
-}
-
-// AlertConsumerValidateResponse - Indicates whether a consumer is valid for a given alert or not.
-type AlertConsumerValidateResponse struct {
-	Valid bool
-
-	Error string
-}
-
 type AlertListResponse = ListResponse[Alert]
 
 // FindMostRelevantAutomation resolves the appropriate automation
