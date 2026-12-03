@@ -171,7 +171,8 @@ func (pb *Builder) WriteManifest(sig []byte) (err error) {
 	return
 }
 
-// Add includes an item in the kit.
+// Add includes an item in the kit. It sets the item's Hash and, with
+// FillItemDetails, the fields that describe its contents.
 func (pb *Builder) Add(item types.KitItem, v []byte) error {
 	if err := item.Validate(); err != nil {
 		return err
@@ -179,6 +180,9 @@ func (pb *Builder) Add(item types.KitItem, v []byte) error {
 		return ErrEmptyContent
 	}
 	item.Hash = GetHash(v)
+	if err := FillItemDetails(&item, bytes.NewReader(v)); err != nil {
+		return err
+	}
 
 	// Make sure this is not duplicated -- it's the ID we're concerned about
 	for i := range pb.manifest.Items {
@@ -207,7 +211,8 @@ func (pb *Builder) Add(item types.KitItem, v []byte) error {
 }
 
 // AddFile includes an item in the kit, reading from an open file descriptor
-// rather than from a slice of bytes.
+// rather than from a slice of bytes. Like Add, it sets the item's Hash and
+// the fields that describe its contents.
 func (pb *Builder) AddFile(item types.KitItem, f *os.File) error {
 	var sz int64
 	var n int64
@@ -229,7 +234,13 @@ func (pb *Builder) AddFile(item types.KitItem, f *os.File) error {
 	if n, err = f.Seek(0, 1); err != nil {
 		return err
 	}
-	//seek to start
+	//seek to start, read the item's details, and seek to start again
+	if _, err = f.Seek(0, 0); err != nil {
+		return err
+	}
+	if err = FillItemDetails(&item, f); err != nil {
+		return err
+	}
 	if _, err = f.Seek(0, 0); err != nil {
 		return err
 	}

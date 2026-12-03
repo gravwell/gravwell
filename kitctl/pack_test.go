@@ -75,3 +75,30 @@ func TestScheduledSearchWriteReadRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// TestWriteManifestClearsItemDetails confirms the working-copy MANIFEST leaves
+// out the item details, which pack sets again from the item files, and does
+// not change the caller's items.
+func TestWriteManifestClearsItemDetails(t *testing.T) {
+	t.Chdir(t.TempDir())
+	itm := types.KitItem{Name: "m", ID: "m", Type: types.KitAssetMacro, Hash: "abc", Expansion: "tag=foo"}
+	mf := kits.Manifest{ID: "io.test", Name: "test", Items: []types.KitItem{itm}}
+	if err := writeManifest(mf); err != nil {
+		t.Fatal(err)
+	}
+	if mf.Items[0].Expansion != "tag=foo" {
+		t.Fatal("writeManifest changed the caller's items")
+	}
+	got, err := readManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Items) != 1 {
+		t.Fatalf("got %d items, want 1", len(got.Items))
+	}
+	want := itm
+	want.Expansion = ""
+	if g := got.Items[0]; g.Name != want.Name || g.ID != want.ID || g.Hash != want.Hash || g.Expansion != "" {
+		t.Fatalf("got %+v, want %+v", g, want)
+	}
+}

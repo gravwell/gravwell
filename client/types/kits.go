@@ -72,9 +72,10 @@ type KitItem struct {
 	Tags                   []string               // set by AXes
 	LicenseText            string                 // used for the License type
 
-	// The fields below describe the item's contents. The webserver fills
-	// them in from the packed item when a kit is staged, so a kit manifest
-	// does not need them.
+	// The fields below describe the item's contents, so that a staged kit
+	// can be previewed without reading its items. The kit builder fills them
+	// in from the packed item (see kits.FillItemDetails), and the webserver
+	// refuses to install an item that does not match them.
 	Module      string      // AX: the extraction module
 	Size        uint64      // file, resource: size of the contents in bytes
 	ContentType string      // file, resource: MIME type of the contents
