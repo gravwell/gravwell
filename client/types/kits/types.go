@@ -322,7 +322,7 @@ type PackedDashboard struct {
 	LiveUpdate  types.DashboardLiveUpdateSettings
 	Searches    map[string]types.DashboardSearchable
 	Tiles       map[string]types.DashboardTile
-	Timeframe   types.DashboardTimeframe
+	Timeframe   types.Timeframe
 	Labels      []string
 }
 

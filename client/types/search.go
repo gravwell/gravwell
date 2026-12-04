@@ -184,6 +184,9 @@ type StartSearchRequest struct {
 	Name        string         `json:",omitempty"`
 	Filters     []FilterRequest
 	LaunchInfo  SearchLaunchInput // information about how a search was launched
+	// Timeframe is the range to search, evaluated when the search starts. It cannot be
+	// sent with SearchStart, SearchEnd or Preview, which are deprecated.
+	Timeframe *Timeframe `json:",omitempty"`
 	// Sharing parameters
 	GIDs   []int32
 	Global bool
@@ -455,6 +458,10 @@ type SearchLaunchInfo struct {
 	// Null means that the search has no expiration. HasNoExpiration lists what
 	// the server does with such a search.
 	Expires Nullable[time.Time]
+
+	// Timeframe is the Timeframe the search was launched with, as sent. Null if the
+	// launch did not send one.
+	Timeframe *Timeframe
 }
 
 // HasNoExpiration reports whether the search has no expiration.
@@ -701,8 +708,8 @@ type StatsUpdate struct {
 
 type SearchDownloadRequest struct {
 	Format    string
-	Rows      []RowSelection `json:",omitempty"`
-	Timeframe *Timeframe     `json:",omitempty"`
+	Rows      []RowSelection           `json:",omitempty"`
+	Timeframe *SearchDownloadTimeframe `json:",omitempty"`
 }
 
 type RowSelection struct {
@@ -772,12 +779,13 @@ type RowSingle struct {
 	Index uint64
 }
 
-type Timeframe struct {
+// SearchDownloadTimeframe limits a download to the entries between Start and End.
+type SearchDownloadTimeframe struct {
 	End   time.Time
 	Start time.Time
 }
 
-func (tf *Timeframe) IsEmpty() bool {
+func (tf *SearchDownloadTimeframe) IsEmpty() bool {
 	if tf == nil {
 		return true
 	}
