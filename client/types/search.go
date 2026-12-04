@@ -701,8 +701,8 @@ type StatsUpdate struct {
 
 type SearchDownloadRequest struct {
 	Format    string
-	Rows      []RowSelection `json:",omitempty"`
-	Timeframe *Timeframe     `json:",omitempty"`
+	Rows      []RowSelection           `json:",omitempty"`
+	Timeframe *SearchDownloadTimeframe `json:",omitempty"`
 }
 
 type RowSelection struct {
@@ -772,12 +772,13 @@ type RowSingle struct {
 	Index uint64
 }
 
-type Timeframe struct {
+// SearchDownloadTimeframe limits a download to the entries between Start and End.
+type SearchDownloadTimeframe struct {
 	End   time.Time
 	Start time.Time
 }
 
-func (tf *Timeframe) IsEmpty() bool {
+func (tf *SearchDownloadTimeframe) IsEmpty() bool {
 	if tf == nil {
 		return true
 	}

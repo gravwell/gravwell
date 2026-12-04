@@ -514,13 +514,13 @@ func TestSearchInfoDurationRoundTrip(t *testing.T) {
 // field entirely rather than sending a year-1 window. A zero TimeRange is the
 // in-repo idiom for "download everything".
 func TestDownloadSearchOmitsZeroTimeframe(t *testing.T) {
-	var zero Timeframe
+	var zero SearchDownloadTimeframe
 	if !zero.IsEmpty() {
-		t.Error("zero Timeframe must report empty")
+		t.Error("zero SearchDownloadTimeframe must report empty")
 	}
-	var nilTF *Timeframe
+	var nilTF *SearchDownloadTimeframe
 	if !nilTF.IsEmpty() {
-		t.Error("nil Timeframe must report empty")
+		t.Error("nil SearchDownloadTimeframe must report empty")
 	}
 
 	omitted, err := json.Marshal(SearchDownloadRequest{Format: "json"})
@@ -533,7 +533,7 @@ func TestDownloadSearchOmitsZeroTimeframe(t *testing.T) {
 
 	set, err := json.Marshal(SearchDownloadRequest{
 		Format:    "json",
-		Timeframe: &Timeframe{Start: time.Unix(1, 0).UTC(), End: time.Unix(2, 0).UTC()},
+		Timeframe: &SearchDownloadTimeframe{Start: time.Unix(1, 0).UTC(), End: time.Unix(2, 0).UTC()},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
