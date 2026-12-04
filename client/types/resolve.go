@@ -8,7 +8,10 @@
 
 package types
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // RangeTimeframe is a timeframe with a start and an end, each a datemath string
 // like NOW-1h or an absolute time. Timezone is the IANA zone to show the range in.
@@ -26,8 +29,34 @@ type RangeTimeframe struct {
 type TimeframeKind string
 
 const (
-	TimeframeKindRange TimeframeKind = "range"
+	TimeframeKindRange   TimeframeKind = "range"
+	TimeframeKindPreview TimeframeKind = "preview"
 )
+
+// Timeframe is a range or a preview, chosen by Kind. It is a flattened
+// representation of the API's discriminated union: a range uses Start, End and
+// Timezone like RangeTimeframe, and a preview uses only Kind.
+type Timeframe struct {
+	Kind     TimeframeKind
+	Start    string
+	End      string
+	Timezone *string
+}
+
+// MarshalJSON writes a range with all four fields, Timezone as null when nil, and
+// any other Kind as only Kind.
+func (tf Timeframe) MarshalJSON() ([]byte, error) {
+	if tf.Kind == TimeframeKindRange {
+		return json.Marshal(RangeTimeframe(tf))
+	}
+
+	return json.Marshal(struct{ Kind TimeframeKind }{tf.Kind})
+}
+
+// Range returns tf as a RangeTimeframe, and false if tf is not a range.
+func (tf Timeframe) Range() (RangeTimeframe, bool) {
+	return RangeTimeframe(tf), tf.Kind == TimeframeKindRange
+}
 
 // ResolveTimeRangeRequest is the body of a request to resolve a timeframe.
 type ResolveTimeRangeRequest struct {
