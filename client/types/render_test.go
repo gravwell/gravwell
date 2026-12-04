@@ -12,6 +12,7 @@ import (
 	"encoding/json/v2"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/utils/jsoncompat"
@@ -203,4 +204,21 @@ func TestStatsInfoKeepsOtherOperations(t *testing.T) {
 	var got types.StatsInfo
 	require.NoError(t, json.Unmarshal(enc, &got, jsoncompat.Opts), "decoding %s", enc)
 	require.Equal(t, src, got)
+}
+
+// The value of an Element can be a time.Duration, for example the Duration field of a
+// netflow record. The response must encode it as nanoseconds.
+func TestResultsResponseEncodesDuration(t *testing.T) {
+	cell := &types.ResultsTableCell{
+		Elements: []types.Element{{Name: "Duration", Value: 1500 * time.Millisecond}},
+	}
+	resp := types.ResultsResponse{
+		Table: &types.ResultsTable{
+			Rows: []map[string]*types.ResultsTableCell{{"DATA": cell}},
+		},
+	}
+
+	encoded, err := json.Marshal(&resp, jsoncompat.Opts)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"Value":1500000000`)
 }

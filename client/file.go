@@ -65,7 +65,7 @@ func (o DownloadFileOptions) params() []urlParam {
 
 // GetFileEx returns the specified file's contents, conforming to the given options.
 func (c *Client) GetFileEx(id string, opts DownloadFileOptions) ([]byte, error) {
-	rc, err := c.getDownload(filesIdContentUrl(id), opts.params()...)
+	rc, err := c.requestReader(http.MethodGet, filesIdContentUrl(id), nil, opts.params()...)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +187,14 @@ func (c *Client) ListFiles(opts types.QueryOptions) (ret types.FileListResponse,
 func (c *Client) ListAllFiles(opts types.QueryOptions) (ret types.FileListResponse, err error) {
 	opts.All = true // we'll reject this if the user isn't actually an admin
 	return c.post[types.QueryOptions, types.FileListResponse](LIST_FILES_URL, &opts)
+}
+
+// CloneFile creates a copy of an existing file (specified by ID) with the
+// Name field set to the newName parameter. An empty newName has the server
+// name the copy "Copy of <original name>". The copy shares the original's
+// contents and records the original's ID as its ParentID.
+func (c *Client) CloneFile(id string, newName string) (types.File, error) {
+	return c.post[cloneRequest, types.File](filesIdCloneUrl(id), &cloneRequest{Name: newName})
 }
 
 // DeleteFile removes a file by ID by marking it deleted in the database.

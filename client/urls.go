@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"github.com/gravwell/gravwell/v4/client/queryparams"
 )
 
 const (
@@ -28,7 +30,7 @@ const (
 	LOGIN_MFA_URL                         = `/api/login/mfa`
 	MFA_TOTP_SETUP_URL                    = `/api/mfa/totp/setup`
 	MFA_TOTP_CLEAR_URL                    = `/api/mfa/totp/clear`
-	MFA_RECOVERY_CODES_GENERATE_URL       = "/api/mfa/recovery-codes/generate"
+	MFA_RECOVERY_CODES_GENERATE_URL       = "/api/mfa/recovery-codes"
 	LOGIN_TEMPORARY_TOKEN_URL             = `/api/login/temporary-token`
 	LOGIN_REFRESH_TOKEN_URL               = `/api/login/refresh-token`
 	SELF_URL                              = `/api/self`
@@ -56,7 +58,7 @@ const (
 	USERS_ID_PASSWORD_URL                 = `/api/users/%d/password`
 	USERS_ID_GROUPS_URL                   = `/api/users/%d/groups`
 	USERS_ID_GROUPS_GROUP_ID_URL          = `/api/users/%d/groups/%d`
-	USERS_ID_MFA_CLEAR_URL                = `/api/users/%d/mfa/clear`
+	USERS_ID_MFA_CLEAR_URL                = `/api/users/%d/mfa`
 	WS_STATS_URL                          = `/api/ws/stats`
 	WS_SEARCH_URL                         = `/api/ws/search`
 	WS_ATTACH_ID_URL                      = `/api/ws/attach/%s`
@@ -101,9 +103,7 @@ const (
 	LIST_MACROS_URL                       = `/api/list/macros`
 	MACROS_ID_URL                         = `/api/macros/%s`
 	LICENSE_URL                           = `/api/license`
-	LICENSE_SKU_URL                       = `/api/license/sku`
-	LICENSE_SERIAL_URL                    = `/api/license/serial`
-	LICENSE_UPDATE_URL                    = `/api/license/update`
+	LICENSE_MANAGEMENT_LINK_URL           = `/api/license/management-link`
 	RESOURCES_URL                         = "/api/resources"
 	LIST_RESOURCES_URL                    = "/api/list/resources"
 	RESOURCES_ID_URL                      = "/api/resources/%s"
@@ -157,7 +157,7 @@ const (
 	AUTO_EXTRACTORS_UPLOAD_URL            = `/api/auto-extractors/upload`
 	VALIDATE_AUTO_EXTRACTOR_URL           = `/api/validate/auto-extractor`
 	AUTO_EXTRACTORS_ID_URL                = `/api/auto-extractors/%s`
-	TAGS_TAG_AUTO_EXTRACTOR_URL           = `/api/tags/%s/auto-extractor`
+	RESOLVE_AUTO_EXTRACTOR_URL            = `/api/resolve/auto-extractor`
 	INFO_EXTRACTOR_ENGINES_URL            = `/api/info/extractor-engines`
 	TEMPLATES_URL                         = "/api/templates"
 	LIST_TEMPLATES_URL                    = "/api/list/templates"
@@ -171,10 +171,11 @@ const (
 	LIST_FILES_URL                        = "/api/list/files"
 	FILES_ID_URL                          = "/api/files/%s"
 	FILES_ID_CONTENT_URL                  = "/api/files/%s/content"
+	FILES_ID_CLONE_URL                    = "/api/files/%s/clone"
 	SAVED_QUERIES_URL                     = "/api/saved-queries"
 	SAVED_QUERIES_ID_URL                  = "/api/saved-queries/%s"
 	LIST_SAVED_QUERIES_URL                = "/api/list/saved-queries"
-	LIBS_URL                              = `/api/libs`
+	LIBS_RESOLVE_URL                      = `/api/resolve/libs`
 	INFO_CAPABILITIES_URL                 = `/api/info/capabilities`
 	INFO_CAPABILITY_TEMPLATES_URL         = `/api/info/capability-templates`
 	SELF_CAPABILITIES_URL                 = `/api/self/capabilities`
@@ -206,6 +207,8 @@ const (
 	SECRETS_ID_VALUE_URL                  = `/api/secrets/%s/value`
 	SECRETS_ID_FULL_URL                   = `/api/secrets/%s/full`
 	INFO_SETTINGS_URL                     = `/api/info/settings`
+	INFO_TIME_ZONES_URL                   = `/api/info/time-zones`
+	RESOLVE_TIME_RANGE_URL                = `/api/resolve/time-range`
 	INGESTERS_TRACKING_URL                = `/api/ingesters/tracking`
 	INGESTERS_CONTROL_URL                 = `/api/ingesters/control`
 	ALERTS_URL                            = `/api/alerts`
@@ -340,18 +343,6 @@ func notificationsUrl() string {
 
 func licenseUrl() string {
 	return LICENSE_URL
-}
-
-func licenseSkuUrl() string {
-	return LICENSE_SKU_URL
-}
-
-func licenseSerialUrl() string {
-	return LICENSE_SERIAL_URL
-}
-
-func licenseUpdateUrl() string {
-	return LICENSE_UPDATE_URL
 }
 
 func resourcesUrl() string {
@@ -497,9 +488,9 @@ func kitsUrl() string {
 	return KITS_URL
 }
 
-func listRemoteKitsUrl(all bool) string {
-	if all {
-		return LIST_REMOTE_KITS_URL + "?all=true"
+func listRemoteKitsUrl(allVersions bool) string {
+	if allVersions {
+		return LIST_REMOTE_KITS_URL + "?" + queryparams.AllVersions + "=true"
 	}
 	return LIST_REMOTE_KITS_URL
 }
@@ -552,8 +543,8 @@ func autoExtractorsIdUrl(id string) string {
 	return fmt.Sprintf(AUTO_EXTRACTORS_ID_URL, id)
 }
 
-func tagsTagAutoExtractorUrl(tag string) string {
-	return fmt.Sprintf(TAGS_TAG_AUTO_EXTRACTOR_URL, tag)
+func resolveAutoExtractorUrl() string {
+	return RESOLVE_AUTO_EXTRACTOR_URL
 }
 
 func infoExtractorEnginesUrl() string {
@@ -611,6 +602,10 @@ func filesIdUrl(id string) string {
 
 func filesIdContentUrl(id string) string {
 	return fmt.Sprintf(FILES_ID_CONTENT_URL, id)
+}
+
+func filesIdCloneUrl(id string) string {
+	return fmt.Sprintf(FILES_ID_CLONE_URL, id)
 }
 
 func savedQueriesUrl() string {
@@ -747,4 +742,12 @@ func mfaRecoveryCodesGenerateUrl() string {
 
 func userPreferencesIdUrl(id string) string {
 	return fmt.Sprintf(USER_PREFERENCES_ID_URL, id)
+}
+
+func infoTimeZonesUrl() string {
+	return INFO_TIME_ZONES_URL
+}
+
+func resolveTimeRangeUrl() string {
+	return RESOLVE_TIME_RANGE_URL
 }

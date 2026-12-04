@@ -48,7 +48,9 @@ jobs:
 
     # Needed by the CGO_ENABLED=1 networkLog passes below.
     - name: Install libpcap
-      run: sudo apt-get install -y libpcap-dev
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libpcap-dev
 
     # The script keeps these in shell variables; steps get their own shell, so
     # stash them in the environment instead.
@@ -73,6 +75,13 @@ jobs:
         go mod tidy && git diff --exit-code go.mod go.sum
         go mod download
         go mod verify
+
+    # go fix -diff exits non-zero if any modernizer would change code.
+    - name: Checking go fix drift
+      run: bash ./.github/workflows/go_fix.sh diff
+
+    - name: Checking go fix coverage
+      run: bash ./.github/workflows/go_fix.sh coverage
 
     - name: Running go vet
       run: |

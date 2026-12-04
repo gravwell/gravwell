@@ -1,0 +1,53 @@
+/*************************************************************************
+ * Copyright 2026 Gravwell, Inc. All rights reserved.
+ * Contact: <legal@gravwell.io>
+ *
+ * This software may be modified and distributed under the terms of the
+ * BSD 2-clause license. See the LICENSE file for details.
+ **************************************************************************/
+
+package types
+
+import "time"
+
+// RangeTimeframe is a timeframe with a start and an end, each a datemath string
+// like NOW-1h or an absolute time. Timezone is the IANA zone to show the range in.
+// It does not change which instants Start and End mean. Nil means each viewer's own
+// zone is used, and it is written as null.
+type RangeTimeframe struct {
+	Kind     TimeframeKind
+	Start    string
+	End      string
+	Timezone *string
+}
+
+// TimeframeKind is the discriminator for a timeframe. A RangeTimeframe's Kind is
+// always TimeframeKindRange.
+type TimeframeKind string
+
+const (
+	TimeframeKindRange TimeframeKind = "range"
+)
+
+// ResolveTimeRangeRequest is the body of a request to resolve a timeframe.
+type ResolveTimeRangeRequest struct {
+	Timeframe *RangeTimeframe
+}
+
+// ResolveTimeRangeStatus is the discriminator for ResolveTimeRangeResponse.
+type ResolveTimeRangeStatus string
+
+const (
+	ResolveTimeRangeStatusResolved ResolveTimeRangeStatus = "resolved"
+	ResolveTimeRangeStatusFailed   ResolveTimeRangeStatus = "failed"
+)
+
+// ResolveTimeRangeResponse is the result of resolving a timeframe. It is a flattened
+// representation of the API's discriminated union: Start and End are set, in UTC, when
+// Status is "resolved", and Error is set when Status is "failed".
+type ResolveTimeRangeResponse struct {
+	Status ResolveTimeRangeStatus
+	Start  *time.Time `json:",omitempty"`
+	End    *time.Time `json:",omitempty"`
+	Error  string     `json:",omitempty"`
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/gravwell/gravwell/v4/ingest/entry"
 	"github.com/gravwell/gravwell/v4/ingest/log"
 	"github.com/gravwell/gravwell/v4/ingesters/utils"
+	"github.com/gravwell/gravwell/v4/ingesters/utils/clientip"
 	"github.com/gravwell/gravwell/v4/timegrinder"
 )
 
@@ -52,57 +53,190 @@ type hecHandler struct {
 	rawLineBreaker string
 	maxSize        uint
 	timeWindow     timegrinder.TimestampWindow
+	bounds         tsBounds // how far from now a provided timestamp may be, see newTSBounds
 }
 
 type hecEvent struct {
-	Event      piaObj                 `json:"event"`
-	Fields     map[string]interface{} `json:"fields,omitempty"`
-	TS         custTime               `json:"time"`
-	Host       string                 `json:"host,omitempty"`
-	Source     string                 `json:"source,omitempty"`
-	Sourcetype string                 `json:"sourcetype,omitempty"`
-	Index      string                 `json:"index,omitempty"`
+	Event      piaObj         `json:"event"`
+	Fields     map[string]any `json:"fields,omitempty"`
+	TS         custTime       `json:"time"`
+	Host       string         `json:"host,omitempty"`
+	Source     string         `json:"source,omitempty"`
+	Sourcetype string         `json:"sourcetype,omitempty"`
+	Index      string         `json:"index,omitempty"`
 }
 
-type custTime time.Time
+// custTime is the "time" field of a HEC event.
+// raw is the provided value, orig is set to it when the value was not used and ts was set to NOW.
+type custTime struct {
+	ts   time.Time
+	raw  string
+	orig string
+}
+
+const (
+	// hecOriginalTimestampEV is the enumerated value that holds the provided "time" value when we did not use it.
+	hecOriginalTimestampEV = `original_timestamp`
+	// hecMaxOriginalTimestamp is the most we will keep of a provided "time" value, a real timestamp is far shorter.
+	hecMaxOriginalTimestamp = 64
+)
+
+// The time field parser uses NOW for anything at or before hecMinTime or after hecMaxParsed.
+// The handler then holds what it parsed to tsBounds, which move with the current time.
+var (
+	hecMinTime   = time.Unix(0, 0).UTC()
+	hecMaxParsed = time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
+)
+
+const (
+	// hecMaxFuture is how far past now a provided timestamp may be, unless the timestamp window allows more.
+	hecMaxFuture = 24 * time.Hour
+	// hecMaxPast is how far before now a provided timestamp may be, unless the timestamp window says otherwise.
+	hecMaxPast = 365 * 24 * time.Hour
+)
+
+func hecFutureLimit(w timegrinder.TimestampWindow) time.Duration {
+	return max(hecMaxFuture, w.MaxFutureDelta)
+}
+
+func hecPastLimit(w timegrinder.TimestampWindow) time.Duration {
+	if w.MaxPastDelta != 0 {
+		return w.MaxPastDelta
+	}
+	return hecMaxPast
+}
+
+// tsBounds is how far from now a timestamp we were handed may be, the zero value allows anything.
+type tsBounds struct {
+	maxPast    time.Duration // 0 is no limit
+	maxFuture  time.Duration // 0 is no limit
+	epochFloor bool          // nothing at or before the unix epoch, whatever maxPast allows
+}
+
+// newTSBounds is the bounds for HEC and Firehose timestamps under the timestamp window w.
+func newTSBounds(w timegrinder.TimestampWindow) tsBounds {
+	return tsBounds{maxPast: hecPastLimit(w), maxFuture: hecFutureLimit(w), epochFloor: true}
+}
+
+// configTSBounds is newTSBounds for the configured deltas, a delta set explicitly to 0 turns that limit off.
+func configTSBounds(past, future string, w timegrinder.TimestampWindow) tsBounds {
+	b := newTSBounds(w)
+	if explicitZero(past) {
+		b.maxPast = 0
+	}
+	if explicitZero(future) {
+		b.maxFuture = 0
+	}
+	return b
+}
+
+func explicitZero(v string) bool {
+	if v = strings.TrimSpace(v); v == `` {
+		return false
+	}
+	d, err := time.ParseDuration(v)
+	return err == nil && d == 0
+}
+
+// grinderWindow is the window for a route timegrinder, the bounds narrowed by w, so that the grinder skips over
+// timestamps the bounds would reject and can find a later one in the same data.
+func (b tsBounds) grinderWindow(w timegrinder.TimestampWindow) timegrinder.TimestampWindow {
+	g := timegrinder.TimestampWindow{MaxPastDelta: b.maxPast, MaxFutureDelta: b.maxFuture}
+	if w.MaxPastDelta != 0 && (g.MaxPastDelta == 0 || w.MaxPastDelta < g.MaxPastDelta) {
+		g.MaxPastDelta = w.MaxPastDelta
+	}
+	if w.MaxFutureDelta != 0 && (g.MaxFutureDelta == 0 || w.MaxFutureDelta < g.MaxFutureDelta) {
+		g.MaxFutureDelta = w.MaxFutureDelta
+	}
+	return g
+}
+
+// tsRejectLog warns at most once a minute that a listener replaced timestamps with the arrival time.
+type tsRejectLog struct {
+	sync.Mutex
+	listener string
+	last     time.Time
+	count    uint64
+}
+
+// note counts a replaced timestamp, orig is the value we were handed.
+func (l *tsRejectLog) note(lg *log.Logger, orig string) {
+	if l == nil || lg == nil {
+		return
+	}
+	l.Lock()
+	l.count++
+	if time.Since(l.last) < time.Minute {
+		l.Unlock()
+		return
+	}
+	n := l.count
+	l.count, l.last = 0, time.Now()
+	l.Unlock()
+	lg.Warn("replaced timestamps outside of the allowed range with the arrival time",
+		log.KV("listener", l.listener), log.KV("count", n), log.KV("last-original", orig))
+}
+
+func (b tsBounds) valid(ts time.Time) bool {
+	now := time.Now()
+	return (!b.epochFloor || ts.After(hecMinTime)) &&
+		(b.maxPast == 0 || !ts.Before(now.Add(-b.maxPast))) &&
+		(b.maxFuture == 0 || !ts.After(now.Add(b.maxFuture)))
+}
+
+// override sets the timestamp to NOW and keeps the value that we were handed.
+func (c *custTime) override() {
+	c.ts, c.orig = time.Now(), c.raw
+}
 
 func (c *custTime) UnmarshalJSON(v []byte) (err error) {
-	var f float64
 	raw := bytes.Trim(v, `" `)
 	//trim quotes if they are there
 	if len(raw) == 0 {
 		return //missing, so just bail
 	}
+	c.raw = string(raw[:min(len(raw), hecMaxOriginalTimestamp)])
 	//attempt to parse as a float for the default type
-	if f, err = strconv.ParseFloat(string(raw), 64); err == nil {
-		if f > 1e13 { //microseconds
+	//a value too large for a float64 comes back as an infinity with a range error, treat it like any other number
+	if f, perr := strconv.ParseFloat(string(raw), 64); perr == nil || errors.Is(perr, strconv.ErrRange) {
+		if f > 1e16 { //nanoseconds
+			// under 1e18 (2001-09-09) it could as well be microseconds far in the future, neither is believable
+			if f < 1e18 {
+				c.override()
+				return
+			}
+			f = f / float64(1000000000)
+		} else if f > 1e13 { //microseconds
 			//did some asshole ship microseconds?
 			f = f / float64(1000000)
 		} else if f > 1e10 { //milliseconds
 			//assume its in milliseconds
 			f = f / float64(1000)
-		} else if f < 0 {
-			err = errors.New("invalid timestamp value")
+		}
+		// zero, negative, some other dumb low value, or too far out to even convert: just use NOW
+		// sources do throw zero, which is almost never what people want
+		// negated so that NaN, which compares false against everything, lands here too
+		if !(f >= 1000.0 && f <= float64(hecMaxParsed.Unix())) {
+			c.override()
 			return
-		} else if f < 1000.0 {
-			// if we get a zero or other equally dumb low value just use NOW
-			// we have seen some sources freak out and throw zero or something close to it which is almost never what people want
-			// when we see this, just use NOW
-			*c = custTime(time.Now())
-			return
-
 		}
 		//all good, create our timestamp
 		sec, dec := math.Modf(f)
-		*c = custTime(time.Unix(int64(sec), int64(dec*(1e9))))
+		c.ts = time.Unix(int64(sec), int64(dec*(1e9)))
 		return
 	}
 
 	//couldn't parse as a float, try the standard JSON timestamp format
 	var ts time.Time
-	if err = ts.UnmarshalJSON(v); err == nil {
-		*c = custTime(ts)
+	if err = ts.UnmarshalJSON(v); err != nil || ts.IsZero() {
+		return //either it is garbage or nothing is set, which we treat as missing
 	}
+	if !ts.After(hecMinTime) || ts.After(hecMaxParsed) {
+		// at or before the unix epoch is not a real event time, use NOW
+		c.override()
+		return
+	}
+	c.ts = ts
 	return
 }
 
@@ -169,7 +303,7 @@ func (hh *hecHandler) handle(h *handler, cfg routeHandler, w http.ResponseWriter
 		log.KV("HEC-Listener", hh.name),
 		log.KV("url", redactedRequestURI(r)),
 	)
-	ll.AddKV(clientKVs("src", requestClient(r))...)
+	ll.AddKV(clientip.KVs("src", requestClient(r))...)
 
 	if cfg.debugPosts {
 		now := time.Now()
@@ -227,20 +361,27 @@ loop:
 		if hev.empty() {
 			continue
 		}
-		//handle timestamps
+		//handle timestamps, orig is a provided timestamp that we did not use
+		var orig string
 		if cfg.ignoreTs {
 			ts = entry.Now()
 		} else {
 			//try to deal with missing timestamps and other garbage
-			if time.Time(hev.TS).IsZero() {
+			if hev.TS.ts.IsZero() {
 				//attempt to derive out of the payload if there is one
-				if extracted, ok, err := cfg.tg.Extract(hev.Event.Bytes()); err != nil || !ok {
+				extracted, ok, rejected, err := cfg.extractTS(hev.Event.Bytes())
+				if err != nil || !ok {
 					ts = entry.Now()
 				} else {
 					ts = entry.FromStandard(extracted)
 				}
+				orig = rejected
 			} else {
-				ts = entry.FromStandard(hh.timeWindow.Override(time.Time(hev.TS)))
+				if !hh.bounds.valid(hev.TS.ts) || !hh.timeWindow.Valid(hev.TS.ts) {
+					hev.TS.override() //too far from now, or outside of the timestamp window
+				}
+				ts = entry.FromStandard(hev.TS.ts)
+				orig = hev.TS.orig
 			}
 		}
 
@@ -258,6 +399,11 @@ loop:
 		}
 		cfg.paramAttacher.attach(&e)
 
+		if orig != `` {
+			//we were handed a timestamp that we could not use, keep what it was on the entry
+			e.AddEnumeratedValueEx(hecOriginalTimestampEV, orig)
+			cfg.rejects.note(h.lgr, orig)
+		}
 		if hev.Host != `` {
 			e.AddEnumeratedValueEx(`host`, hev.Host)
 		}
@@ -344,7 +490,7 @@ func (hh *hecHandler) handleRaw(h *handler, cfg routeHandler, w http.ResponseWri
 		log.KV("HEC-Listener", hh.name),
 		log.KV("url", redactedRequestURI(r)),
 	)
-	ll.AddKV(clientKVs("src", requestClient(r))...)
+	ll.AddKV(clientip.KVs("src", requestClient(r))...)
 
 	if cfg.debugPosts {
 		now := time.Now()
@@ -542,7 +688,7 @@ func (hev hecEvent) empty() bool {
 		return false
 	} else if len(hev.Host) > 0 || len(hev.Source) > 0 || len(hev.Sourcetype) > 0 || len(hev.Index) > 0 {
 		return false
-	} else if !time.Time(hev.TS).IsZero() {
+	} else if !hev.TS.ts.IsZero() {
 		return false
 	}
 	return true

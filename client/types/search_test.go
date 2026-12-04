@@ -354,9 +354,9 @@ func TestRenderSettings(t *testing.T) {
 // escape to the top of the enclosing document and blank every SearchInfo in it.
 func TestSearchInfoWithEmptyRendererSettings(t *testing.T) {
 	si := []SearchInfo{
-		{CommonFields: CommonFields{ID: "a"}},
-		{CommonFields: CommonFields{ID: "b"}, RendererSettings: &RendererSettings{}},
-		{CommonFields: CommonFields{ID: "c"}},
+		{ID: "a"},
+		{ID: "b", RendererSettings: &RendererSettings{}},
+		{ID: "c"},
 	}
 	sb, err := json.Marshal(si)
 	if err != nil {
@@ -452,7 +452,7 @@ func TestRendererSettingsDecodeGuards(t *testing.T) {
 			`{"Renderer":"fdg","Channels":{"Weight":"weight"}}`
 		dec := json.NewDecoder(strings.NewReader(stream))
 		var rs RendererSettings
-		for i := 0; i < 2; i++ {
+		for i := range 2 {
 			if err := dec.Decode(&rs); err != nil {
 				t.Fatalf("decode %d: %v", i, err)
 			}
@@ -490,7 +490,7 @@ func TestRenderSettingsErrors(t *testing.T) {
 // plain int64 nanoseconds value (the default encoding for a time.Duration field).
 // Per the registry API spec.
 func TestSearchInfoDurationRoundTrip(t *testing.T) {
-	in := SearchInfo{CommonFields: CommonFields{ID: "dur"}, ItemCount: 42, Duration: 90 * time.Second}
+	in := SearchInfo{ID: "dur", ItemCount: 42, Duration: 90 * time.Second}
 	b, err := json.Marshal(in)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -546,7 +546,7 @@ func TestDownloadSearchOmitsZeroTimeframe(t *testing.T) {
 func TestSearchInfoMarshal(t *testing.T) {
 	// Test without RenderSettings
 	siEmpty := SearchInfo{
-		CommonFields: CommonFields{ID: "test-id"},
+		ID: "test-id",
 	}
 	b, err := json.Marshal(siEmpty)
 	if err != nil {
@@ -562,7 +562,7 @@ func TestSearchInfoMarshal(t *testing.T) {
 
 	// Test with RenderSettings
 	siWithRenderSettings := SearchInfo{
-		CommonFields: CommonFields{ID: "test-id-with-rs"},
+		ID: "test-id-with-rs",
 		RendererSettings: &RendererSettings{
 			Chart: &RSChart{
 				Renderer: "chart",
@@ -824,53 +824,36 @@ func TestSaveSearchPatchOmitsUnsetFields(t *testing.T) {
 		t.Fatalf("an empty patch must encode as {}, got %s", b)
 	}
 
-	started := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	patch := SaveSearchPatch{
-		Method:    NewOptional(LaunchMethodScript),
-		Reference: NewOptional("ref"),
-		Started:   NewOptional(started),
+		Name:  NewOptional("name"),
+		Notes: NewOptional("notes"),
 	}
 	if b, err = v2.Marshal(patch, jsoncompat.Opts); err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	want := `{"Method":"script","Reference":"ref","Started":"2026-11-06T12:00:00Z"}`
+	want := `{"Name":"name","Notes":"notes"}`
 	if string(b) != want {
 		t.Fatalf("patch = %s, want %s", b, want)
 	}
 }
 
-// TestSaveSearchPatchMergeLaunchInfoFields checks how a save patch changes
-// Method, Reference, and Started. A missing or empty Method or Reference
-// leaves the stored one, a value replaces it, and Started is taken only when
-// the search has no start time.
-func TestSaveSearchPatchMergeLaunchInfoFields(t *testing.T) {
+// TestSaveSearchPatchIgnoresLaunchFields checks that a save body cannot change
+// Method, Reference, or Started. They are set at launch, so the patch drops
+// them when it decodes and MergeLaunchInfo leaves the stored ones.
+func TestSaveSearchPatchIgnoresLaunchFields(t *testing.T) {
 	started := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	li := SearchLaunchInfo{Method: LaunchMethodManual, Reference: "old"}
+	li := SearchLaunchInfo{Method: LaunchMethodManual, Reference: "old", Started: started}
 
-	patch := SaveSearchPatch{Method: NewOptional(""), Started: NewOptional(started)}
+	body := `{"Method":"script","Reference":"new","Started":"2026-11-06T13:00:00Z"}`
+	var patch SaveSearchPatch
+	if err := v2.Unmarshal([]byte(body), &patch, jsoncompat.Opts); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	if changed := patch.MergeLaunchInfo(&li); changed {
-		t.Error("an empty Method and a missing Reference must not report a change")
+		t.Error("launch fields in a save body must not report a change")
 	}
-	if li.Method != LaunchMethodManual || li.Reference != "old" {
-		t.Errorf("method = %q, reference = %q, want them unchanged", li.Method, li.Reference)
-	}
-	if !li.Started.Equal(started) {
-		t.Errorf("started = %v, want %v for a search with no start time", li.Started, started)
-	}
-
-	patch = SaveSearchPatch{
-		Method:    NewOptional(LaunchMethodScript),
-		Reference: NewOptional("new"),
-		Started:   NewOptional(started.Add(time.Hour)),
-	}
-	if changed := patch.MergeLaunchInfo(&li); !changed {
-		t.Error("a new Method and Reference must report a change")
-	}
-	if li.Method != LaunchMethodScript || li.Reference != "new" {
-		t.Errorf("method = %q, reference = %q, want script and new", li.Method, li.Reference)
-	}
-	if !li.Started.Equal(started) {
-		t.Errorf("started = %v, want it kept at %v", li.Started, started)
+	if li.Method != LaunchMethodManual || li.Reference != "old" || !li.Started.Equal(started) {
+		t.Errorf("method = %q, reference = %q, started = %v, want them unchanged", li.Method, li.Reference, li.Started)
 	}
 }
 

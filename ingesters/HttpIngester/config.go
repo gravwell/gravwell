@@ -14,17 +14,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"sort"
-	"strings"
 
 	"github.com/gravwell/gravwell/v4/ingest"
 	"github.com/gravwell/gravwell/v4/ingest/attach"
 	"github.com/gravwell/gravwell/v4/ingest/config"
 	"github.com/gravwell/gravwell/v4/ingest/entry"
 	"github.com/gravwell/gravwell/v4/ingest/processors"
-	"github.com/gravwell/gravwell/v4/utils/trustedproxy"
+	"github.com/gravwell/gravwell/v4/ingesters/utils/clientip"
 )
 
 const (
@@ -53,8 +51,11 @@ type gbl struct {
 	Max_Concurrent_Requests int
 	Trusted_Proxy           []string // address or CIDR block allowed to set X-Forwarded-For, repeated for each one
 
-	// Ignore_Untrusted_Forwarded_For turns off the legacy behavior of trusting
-	// X-Forwarded-For from any peer when Trusted_Proxy is empty.
+	// Ignore_Untrusted_Forwarded_For, true by default, makes the client the TCP
+	// peer when Trusted_Proxy is empty. Setting it to false restores the legacy
+	// behavior of trusting X-Forwarded-For from any peer, which lets any client
+	// choose its own address. GetConfig seeds it from the environment, and the
+	// config file overrides that.
 	Ignore_Untrusted_Forwarded_For bool
 }
 
@@ -97,12 +98,19 @@ type cfgType struct {
 	Preprocessor     processors.ProcessorConfig
 	TimeFormat       config.CustomTimeFormat
 
-	resolver clientResolver // built from Trusted_Proxy and Ignore_Untrusted_Forwarded_For by Verify
+	resolver clientip.Resolver // built from Trusted_Proxy and Ignore_Untrusted_Forwarded_For by Verify
 }
 
 func GetConfig(path, overlayPath string) (*cfgType, error) {
 	var cr cfgReadType
-	if err := config.LoadConfigFile(&cr, path); err != nil {
+	// seed the default and the environment variable before reading the config,
+	// so that a value in the config file or an overlay takes precedence
+	ignore, err := clientip.LoadIgnoreUntrusted(envIgnoreUntrustedXFF)
+	if err != nil {
+		return nil, err
+	}
+	cr.Global.Ignore_Untrusted_Forwarded_For = ignore
+	if err = config.LoadConfigFile(&cr, path); err != nil {
 		return nil, err
 	} else if err = config.LoadConfigOverlays(&cr, overlayPath); err != nil {
 		return nil, err
@@ -137,26 +145,11 @@ func (c *cfgType) Verify() error {
 		return err
 	}
 
-	if err := config.LoadEnvVar(&c.Trusted_Proxy, envTrustedProxy, nil); err != nil {
-		return fmt.Errorf("failed to load %s %w", envTrustedProxy, err)
-	}
-	if err := config.LoadEnvVar(&c.Ignore_Untrusted_Forwarded_For, envIgnoreUntrustedXFF, false); err != nil {
-		return fmt.Errorf("failed to load %s %w", envIgnoreUntrustedXFF, err)
-	}
-	entries := c.Trusted_Proxy
-	if v := os.Getenv(envTrustedProxy); len(entries) == 0 && v != `` {
-		// the env loader drops blank entries, so parse the raw value: a variable
-		// holding only separators is rejected rather than read as unset
-		entries = strings.Split(v, `,`)
-	}
-	tp, err := trustedproxy.Parse(entries)
+	cr, err := clientip.LoadResolver(&c.Trusted_Proxy, c.Ignore_Untrusted_Forwarded_For, envTrustedProxy)
 	if err != nil {
-		return fmt.Errorf("Trusted-Proxy is invalid: %w", err)
+		return err
 	}
-	c.resolver = clientResolver{
-		trusted: tp,
-		legacy:  tp.Empty() && !c.Ignore_Untrusted_Forwarded_For,
-	}
+	c.resolver = cr
 
 	if c.Max_Connections == 0 {
 		c.Max_Connections = defaultMaxConnections
