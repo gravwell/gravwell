@@ -185,7 +185,8 @@ type StartSearchRequest struct {
 	Filters     []FilterRequest
 	LaunchInfo  SearchLaunchInput // information about how a search was launched
 	// Timeframe is the range to search, evaluated when the search starts. It cannot be
-	// sent with SearchStart, SearchEnd or Preview, which are deprecated.
+	// sent together with SearchStart, SearchEnd or Preview. Use either Timeframe or
+	// those fields.
 	Timeframe *Timeframe `json:",omitempty"`
 	// Sharing parameters
 	GIDs   []int32
