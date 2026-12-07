@@ -93,7 +93,7 @@ func modGroupUsers(use, short, long string, aliases []string, add bool) action.P
 				clilog.Writer.Info("Autonomously removing users from groups", log.KV("UIDs", uids), log.KV("GIDs", gids))
 			}
 
-			var successes uint
+			var failures uint
 			for _, gid := range gids {
 				if gid > math.MaxInt32 {
 					return errors.New("Group IDs must satisfy 0 < gid <=" + strconv.FormatInt(math.MaxInt32, 10))
@@ -105,28 +105,26 @@ func modGroupUsers(use, short, long string, aliases []string, add bool) action.P
 					if add {
 						if err := connection.Client.AddUserToGroup(int32(uid), int32(gid)); err != nil {
 							fmt.Fprintf(c.ErrOrStderr(), "Failed to add user ID %d to group %d: %v\n", uid, gid, err)
+							failures += 1
 						} else {
 							// the user may have already been a part of this group, but we can't tell so.... Job's done.
 							fmt.Fprintf(c.OutOrStdout(), "Added user ID %d to group %d\n", uid, gid)
-							successes += 1
 						}
 					} else {
 						if err := connection.Client.DeleteUserFromGroup(int32(uid), int32(gid)); err != nil {
 							fmt.Fprintf(c.ErrOrStderr(), "Failed to remove user ID %d from group %d: %v\n", uid, gid, err)
+							failures += 1
 						} else {
 							// the user may not exist in this group, but we can't tell so.... Job's done.
 							fmt.Fprintf(c.OutOrStdout(), "Removed user ID %d from group %d\n", uid, gid)
-							successes += 1
 						}
 					}
 
 				}
 			}
 
-			if successes == 0 {
-				return errors.New("all requested group changes failed")
-			}
-			return nil
+			// any failed pair fails the command, so scripts don't mistake a partial change for a full one
+			return scaffold.ResultsError(failures, uint(len(gids)*len(uids)))
 		}, treeutils.GenerateActionOptions{
 			CommandAliases: aliases,
 			// modifying group membership is currently restricted to admins, matching admin.go's pattern

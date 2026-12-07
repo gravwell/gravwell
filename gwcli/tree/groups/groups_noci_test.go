@@ -105,6 +105,25 @@ func TestComplete(t *testing.T) {
 		))
 		require.Empty(t, stderr.String())
 	})
+	t.Run("associate with one unknown user fails", func(t *testing.T) {
+		// re-adding uid 1 is idempotent, so only the unknown user should fail
+		var stdout, stderr strings.Builder
+		assert.Equal(t, 1, tree.Execute(
+			append(
+				testsupport.MetaArgs(t, false, testsupport.WithDefaults()),
+				"groups", "associate",
+				"--gid="+strconv.FormatInt(int64(groupID), 10),
+				"--uid=1,999999",
+			),
+			tree.ExecuteOptions{
+				Stdout: &stdout,
+				Stderr: &stderr,
+			},
+		))
+		assert.Contains(t, stdout.String(), fmt.Sprintf("Added user ID 1 to group %d", groupID))
+		assert.Contains(t, stderr.String(), "Failed to add user ID 999999")
+		assert.Contains(t, stderr.String(), "some operations failed")
+	})
 	t.Run("check that associate worked via `users`", func(t *testing.T) {
 		var stdout, stderr strings.Builder
 		assert.Zero(t, tree.Execute(
