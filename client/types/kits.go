@@ -146,7 +146,8 @@ type KitState struct {
 	MinVersion           CanonicalVersion
 	MaxVersion           CanonicalVersion
 	Items                []KitItem
-	RequiredDependencies []KitMetadata
+	RequiredDependencies []KitMetadata   // the missing dependencies at staging time, and what they need in turn, in install order
+	Dependencies         []KitDependency // all direct dependencies from the manifest, installed or not; filter on Dependencies.KitID to find a kit's dependents
 	ConfigMacros         []KitConfigMacro
 
 	// These fields are only set once the kit is actually installed, not just staged
