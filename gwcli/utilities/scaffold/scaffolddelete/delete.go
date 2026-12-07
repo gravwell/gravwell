@@ -95,20 +95,18 @@ func NewDeleteAction[I scaffold.Id_t](singular string, del DeleteFunc[I], fch Fe
 			}
 
 			// non-interactive: delete each given id
-			var atLeastOneSuccess bool
+			var failed uint
 			results := attemptDeletions(singular, IDs, dryrun, del, c.Flags())
 			for _, res := range results {
 				if res.err != nil {
 					fmt.Fprintln(c.ErrOrStderr(), res.err.Error())
+					failed++
 				} else {
 					fmt.Fprintln(c.OutOrStdout(), res.success)
-					atLeastOneSuccess = true
 				}
 			}
-			if !atLeastOneSuccess {
-				return errors.New("all operations failed")
-			}
-			return nil
+			// any failure is a failure, so scripts don't mistake a partial delete for a full one
+			return scaffold.ResultsError(failed, uint(len(results)))
 		}, treeutils.GenerateActionOptions{Usage: usage})
 	fs := flags()
 	cmd.Flags().AddFlagSet(&fs)
