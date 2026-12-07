@@ -82,11 +82,15 @@ var _ FieldProvider = &BoolProvider{}
 var _ FieldProvider = &NumberProvider{}
 var _ FieldProvider = &TextAreaProvider{}
 
+// A TextProvider represents a single-line, text input field.
+// Because it expects a single-line, TextProvider collapses multi-line input onto a single line.
+// Depending on the context, this may be considered mangling the input.
+// Prefer TextAreaProvider for inputs more sensitive to this kind of change, such as keys.
 type TextProvider struct {
 	ti textinput.Model
 
-	defaultValue string
-	required     bool
+	defaultValue string // the value to reset the TI at the start of each cycle
+	required     bool   // if set, this field must be more than whitespace
 
 	// Function to use to create the base textinput instead of stylesheet.NewTI().
 	// Useful for setting validator func that do not rely on external data.
@@ -598,8 +602,11 @@ func DefaultTextAreaUnselectedText(hovered bool) (titleLine, secondLine string) 
 	return value, ""
 }
 
-// TextAreaProvider provides a button, like the MSL provider, that opens up a TextArea for taking in large, text content.
+// A TextAreaProvider represents a multi-line, text input field.
+// It adds a button that, like the MSL provider, opens up a TextArea for taking in large, text content.
 // It can be configured to provide Markdown syntax highlighting (provided via Glamour).
+// It mangles inputs less than TextProvider, but still performs some sanitization:
+// \r --> \n and tabs become 4 spaces
 type TextAreaProvider struct {
 	ta textarea.Model
 
