@@ -8,7 +8,7 @@
  * BSD 2-clause license. See the LICENSE file for details.
  **************************************************************************/
 
-package tree
+package tree_test
 
 import (
 	"errors"

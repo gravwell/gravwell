@@ -6,7 +6,7 @@
  * BSD 2-clause license. See the LICENSE file for details.
  **************************************************************************/
 
-package tree
+package tree_test
 
 import (
 	"maps"
@@ -18,6 +18,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/testsupport"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
+	"github.com/gravwell/gravwell/v4/gwcli/tree"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/cfgdir"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/uniques"
 	"github.com/spf13/cobra"
@@ -64,7 +65,7 @@ func Test_skimPassfile(t *testing.T) {
 				}
 			}
 			// attempt to skim file
-			pw, err := skimPassFile(tt.args.path)
+			pw, err := tree.SkimPassFile(tt.args.path)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Login() error = %v, wantErr %v", err, tt.wantErr)
 			} else if !tt.wantErr && pw != tt.expectedPassword {
@@ -117,7 +118,7 @@ func Test_checkNoColor(t *testing.T) {
 			assert.Nil(t, err)
 			state.SetInteractive(!ni)
 			defer state.SetInteractive(false)
-			if gotColorEnabled := isNoColor(fs); gotColorEnabled != tt.wantNoColor {
+			if gotColorEnabled := tree.IsNoColor(fs); gotColorEnabled != tt.wantNoColor {
 				t.Errorf("checkNoColor() = %v, want %v", gotColorEnabled, tt.wantNoColor)
 			}
 		})
@@ -225,7 +226,7 @@ func TestGatherCredentials(t *testing.T) {
 			if err := cmd.ParseFlags(tt.args); err != nil {
 				t.Fatal(err)
 			}
-			gotUsername, gotPassword, gotAPIKey, gotErr := GatherCredentials(cmd.Flags())
+			gotUsername, gotPassword, gotAPIKey, gotErr := tree.GatherCredentials(cmd.Flags())
 			if gotErr != nil {
 				if !tt.wantErr {
 					t.Errorf("GatherCredentials() failed: %v", gotErr)
@@ -299,7 +300,7 @@ func TestFlagsDoNotShadowAncestors(t *testing.T) {
 	if err := clilog.Init(path.Join(t.TempDir(), t.Name()+".log"), "DEBUG"); err != nil {
 		t.Fatal("failed to spin up logger: ", err)
 	}
-	root := newRoot()
+	root := tree.NewRoot()
 	walk(root, owners{map[string]string{}, map[string]string{}})
 
 	// sanity check that we actually walked the tree
@@ -382,7 +383,7 @@ func Test_isNoInteractive(t *testing.T) {
 			os.Stdin = ttyOrPipe(t, tt.stdinTTY, tty)
 			os.Stdout = ttyOrPipe(t, tt.stdoutTTY, tty)
 
-			got := isNoInteractive(fs)
+			got := tree.IsNoInteractive(fs)
 
 			// restore immediately so test output is not swallowed
 			os.Stdin, os.Stdout = origStdin, origStdout
