@@ -48,7 +48,6 @@ const (
 	USERS_URL                             = `/api/users`
 	LIST_USERS_URL                        = `/api/list/users`
 	USERS_ID_URL                          = `/api/users/%d`
-	USERS_ID_LOCK_URL                     = `/api/users/%d/lock`
 	USERS_ID_LOCKED_URL                   = `/api/users/%d/locked`
 	USERS_ID_PREFERENCES_URL              = `/api/users/%d/preferences`
 	USERS_ID_SU_URL                       = `/api/users/%d/su`
@@ -229,14 +228,6 @@ const (
 	LICENSE_INIT_UPLOAD = `/license`
 	LICENSE_INIT_STATUS = `/license/status`
 )
-
-func usersIdLockUrl(id int32) string {
-	return fmt.Sprintf(USERS_ID_LOCK_URL, id)
-}
-
-func usersIdLockedUrl(id int32) string {
-	return fmt.Sprintf(USERS_ID_LOCKED_URL, id)
-}
 
 func usersIdSuUrl(id int32) string {
 	return fmt.Sprintf(USERS_ID_SU_URL, id)
