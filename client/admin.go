@@ -47,15 +47,17 @@ func (c *Client) IsAdmin() (bool, error) {
 	return dts.Admin, nil
 }
 
-// LockUserAccount (admin-only) locks a user account. The user will be unable
-// to log in until unlocked, and all existing sessions will be terminated.
+// LockUserAccount (admin-only) locks a user account.
+// The user will be unable to log in until unlocked, and all existing sessions will be terminated.
 func (c *Client) LockUserAccount(id int32) error {
-	return c.putStaticURL(usersIdLockUrl(id), nil)
+	_, err := c.UpdateUser(id, types.UserPatch{Locked: types.NewOptional(true)})
+	return err
 }
 
 // UnlockUserAccount (admin-only) unlocks a user account.
 func (c *Client) UnlockUserAccount(id int32) error {
-	return c.deleteStaticURL(usersIdLockUrl(id), nil)
+	_, err := c.UpdateUser(id, types.UserPatch{Locked: types.NewOptional(false)})
+	return err
 }
 
 // changePass will change a users password
