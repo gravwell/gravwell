@@ -27,6 +27,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold/scaffoldcreate"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // The hint displayed beneath the text area while it has taken over the pane.
@@ -760,6 +761,48 @@ func TestTextAreaProvider(t *testing.T) {
 			}
 		})
 	})
+}
+
+// Values set from flags (ex: secrets create --value "$(cat key.pem)") or pasted interactively
+// must reach Get verbatim.
+// Known exceptions: \r becomes \n, tabs become 4 spaces, and other control characters are dropped.
+func TestTextAreaProvider_KeepsValue(t *testing.T) {
+	t.Parallel()
+	pem := "-----BEGIN RSA PRIVATE KEY-----\n" +
+		strings.Repeat("MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\n", 25) +
+		"-----END RSA PRIVATE KEY-----\n"
+	tests := map[string]string{
+		"pem with trailing newline": pem,
+		// textarea.MaxHeight (99) is display-only; make sure it never truncates content
+		"more lines than MaxHeight": strings.Repeat(pem, 5),
+		"single long line":          strings.Repeat("QUJD", 2000),
+		"blank lines and padding":   "\n\n  leading\n\n\ntrailing  \n\n",
+		"unicode":                   "héllo 世界 🔑 é ﷽",
+		"shell metacharacters":      `'single' "double" \back\slash $HOME ` + "`tick` ; | & > < * ? ~ # !",
+		"whitespace only":           "   \n ",
+	}
+	newProvider := func() scaffoldcreate.FieldProvider {
+		f := scaffoldcreate.NewField("", false, &scaffoldcreate.TextAreaProvider{})
+		f.Provider.Initialize("", false)
+		// narrow, as in a real terminal, so soft-wrapping must not leak into the value
+		f.Provider.SetArgs(40, 20)
+		return f.Provider
+	}
+	for name, val := range tests {
+		t.Run(name+"/set", func(t *testing.T) {
+			p := newProvider()
+			assert.Empty(t, p.Set(val))
+			assert.Equal(t, val, p.Get())
+		})
+		t.Run(name+"/paste", func(t *testing.T) {
+			p := newProvider()
+			_, takeover := p.Update(true, testsupport.SendHotkey(hotkeys.Select))
+			require.True(t, takeover)
+			// bracketed paste arrives as a single KeyMsg holding the whole clipboard
+			p.Update(true, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(val), Paste: true})
+			assert.Equal(t, val, p.Get())
+		})
+	}
 }
 
 func TestTextAreaProvider_RequiredSatisfaction(t *testing.T) {
