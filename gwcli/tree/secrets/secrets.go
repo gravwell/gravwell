@@ -84,11 +84,11 @@ func create() action.Pair {
 	fields := map[string]scaffoldcreate.Field{
 		"name": scaffoldcreate.FieldName("secret"),
 		"desc": scaffoldcreate.FieldDescription("secret"),
-		"value": scaffoldcreate.Field{
+		"value": {
 			Required: true,
 			Title:    "Value",
 			Flag:     scaffoldcreate.FlagConfig{Usage: "the secret itself", Shorthand: 'v'},
-			Provider: &scaffoldcreate.TextProvider{},
+			Provider: &scaffoldcreate.TextAreaProvider{},
 			Order:    80,
 		},
 		"labels": scaffoldcreate.FieldLabels(),
