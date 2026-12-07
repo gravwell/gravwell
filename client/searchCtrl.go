@@ -1024,7 +1024,7 @@ func (c *Client) DownloadSearch(ctx context.Context, sid string, tr types.TimeRa
 	var sdr types.SearchDownloadResponse
 	req := types.SearchDownloadRequest{Format: format}
 	if !tr.IsEmpty() {
-		req.Timeframe = &types.Timeframe{
+		req.Timeframe = &types.SearchDownloadTimeframe{
 			Start: tr.StartTS.StandardTime(),
 			End:   tr.EndTS.StandardTime(),
 		}
