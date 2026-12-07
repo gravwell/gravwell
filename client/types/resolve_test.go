@@ -98,6 +98,26 @@ func TestTimeframeJSON(t *testing.T) {
 	}
 }
 
+func TestTimeframeJSONUnknownKind(t *testing.T) {
+	tf := Timeframe{Kind: "relative", Start: "NOW-1h"}
+
+	for lib, marshal := range map[string]func(any) ([]byte, error){
+		"v1": json.Marshal,
+		"v2": func(v any) ([]byte, error) { return jsonv2.Marshal(v) },
+	} {
+		t.Run(lib, func(t *testing.T) {
+			got, err := marshal(tf)
+			if err == nil {
+				t.Fatalf("got %s, want an error", got)
+			}
+
+			if !strings.Contains(err.Error(), `unknown timeframe kind "relative"`) {
+				t.Fatalf("got error %q, want it to name the kind", err)
+			}
+		})
+	}
+}
+
 func TestTimeframeDecode(t *testing.T) {
 	tests := []struct {
 		name string

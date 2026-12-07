@@ -9,7 +9,8 @@
 package types
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
+	"fmt"
 	"time"
 )
 
@@ -43,14 +44,17 @@ type Timeframe struct {
 	Timezone *string
 }
 
-// MarshalJSON writes a range with all four fields, Timezone as null when nil, and
-// any other Kind as only Kind.
+// MarshalJSON writes a range with all four fields, Timezone as null when nil, and a
+// preview or an empty Kind as only Kind. An unknown Kind is an error.
 func (tf Timeframe) MarshalJSON() ([]byte, error) {
-	if tf.Kind == TimeframeKindRange {
+	switch tf.Kind {
+	case TimeframeKindRange:
 		return json.Marshal(RangeTimeframe(tf))
+	case TimeframeKindPreview, "":
+		return json.Marshal(struct{ Kind TimeframeKind }{tf.Kind})
+	default:
+		return nil, fmt.Errorf("unknown timeframe kind %q", tf.Kind)
 	}
-
-	return json.Marshal(struct{ Kind TimeframeKind }{tf.Kind})
 }
 
 // Range returns tf as a RangeTimeframe, and false if tf is not a range.
