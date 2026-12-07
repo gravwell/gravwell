@@ -102,6 +102,16 @@ type A struct {
 
 - As with normal JSON encoding, only exported struct fields can be output.
 
+- Exported values are encoded with encoding/json, so `MarshalJSON` and `MarshalText` are honoured (`time.Time` is RFC3339, UUIDs and IPs are strings, `json.RawMessage` is embedded as-is) and bools, maps, and structs keep their JSON types.
+
+- A nil pointer anywhere on a column's path is written as `null`; zero values are not invented for it. Nil slices are written as `[]`.
+
+## ToCSV
+
+- Values implementing `encoding.TextMarshaler` are printed via `MarshalText` (ex: `time.Time` is RFC3339).
+
+- Slices, arrays, and maps are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`).
+
 ## ToJSONExclude
 
 The blacklist parameter is currently ineffectual due to a bug in how the JSON library (Gabs) `.Wrap()`s existing structures. I have opened a PR [#142](https://github.com/Jeffail/gabs/pull/142) to fix this.

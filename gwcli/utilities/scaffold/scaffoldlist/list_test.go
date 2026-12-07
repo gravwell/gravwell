@@ -537,8 +537,8 @@ func TestAutoAliasPrefix(t *testing.T) {
 						"ItemID":         iStr, // aliased from CommonFields.ID
 						"Name":           "Name_" + iStr,
 						"Flow":           "Flow_" + iStr,
-						"CreatedAt":      "1970-01-01 00:00:05 +0000 UTC",
-						"Readers.GIDs":   "[1 100]",
+						"CreatedAt":      "1970-01-01T00:00:05Z", // RFC3339, via MarshalText
+						"Readers.GIDs":   "[1,100]",              // slices are JSON-encoded
 						"Readers.Global": "true",
 					} {
 						idx := slices.Index(header, col)

@@ -12,9 +12,12 @@
 package weave
 
 import (
+	"encoding"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/format"
+	"math"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -33,10 +36,6 @@ const (
 	ErrNotAStruct  string = "given value is not a struct or pointer to a struct"
 	ErrStructIsNil string = "given value is nil"
 )
-
-func errFailedKindAssert(assertType string, kind string) error {
-	return fmt.Errorf("cannot assert to %s despite %s kind", assertType, kind)
-}
 
 //#endregion
 
@@ -288,7 +287,7 @@ func stringifyStructCSV(s any, columns []string, columnMap map[string][]int) str
 		} else {
 			// walk the indices to find value
 			// NOTE(rlandau): do NOT use FieldByIndex, as it panics if the indices walk a nil.
-			row.WriteString(csvField(valueToString(fieldByIndexNoPanic(structVals, findices))))
+			row.WriteString(csvField(csvValueString(fieldByIndexNoPanic(structVals, findices))))
 		}
 		row.WriteString(",") // append comma to token
 	}
@@ -322,18 +321,37 @@ func fieldByIndexNoPanic(start reflect.Value, index []int) reflect.Value {
 	return step
 }
 
-// valueToString is a helper function to coerce a reflect value into a user-friendly, printable string of its actual value or "nil".
-func valueToString(v reflect.Value) string {
-	var s string
-	if v.Kind() == reflect.Pointer {
-		if v.IsNil() {
-			return "nil"
+// csvValueString coerces a reflect value into a CSV cell.
+// It honours encoding.TextMarshaler and JSON-encodes slices, arrays, and maps.
+//
+// Nil pointers are "nil"; anything else falls back to fmt's %v.
+func csvValueString(v reflect.Value) string {
+	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
+		return "nil"
+	}
+	if v.CanInterface() { // unexported values can't have methods called on them
+		if tm, ok := reflect.TypeAssert[encoding.TextMarshaler](v); ok {
+			if b, err := tm.MarshalText(); err == nil {
+				return string(b)
+			}
 		}
+	}
+	if v.Kind() == reflect.Pointer { // a pointer has its target's methods, so only deref after
 		v = v.Elem()
 	}
-	s = fmt.Sprintf("%v", v)
-
-	return s
+	switch v.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		// we rely on the JSON marshaler here to ensure that
+		// 1) custom marshaling is preserved and
+		// 2) they print unambiguously (ex: as `["a b","c"]`` rather than `[a b c]`)`
+		if v.CanInterface() && (v.Kind() == reflect.Array || !v.IsNil() || hasCustomEncoding(v)) {
+			if b, err := json.Marshal(v.Interface()); err == nil {
+				return string(b)
+			}
+		}
+	}
+	// fall back to Sprintf for now to ensure SOMETHING gets printed
+	return fmt.Sprintf("%v", v)
 }
 
 // ToTable when given an array of an arbitrary struct and the list of *fully-qualified* fields,
@@ -454,183 +472,114 @@ func ToJSON[Any any](st []Any, columns []string, options JSONOptions) (string, e
 
 	columnMap := buildColumnMap(st[0], columns)
 
-	var bldr strings.Builder
-	bldr.WriteRune('[') // open JSON array
+	var sb strings.Builder
+	sb.WriteRune('[') // open JSON array
 	for _, s := range st {
 		g := gabs.New()
 		structVO := reflect.ValueOf(s)
-		structTO := reflect.TypeOf(s)
 		// deref the top level
 		if structVO.Kind() == reflect.Pointer {
 			structVO = structVO.Elem()
-			structTO = structTO.Elem()
 		}
 		for _, col := range columns {
 			// get value associated to this column
 			fIndex := columnMap[col]
-			if fIndex != nil {
-				data := fieldByIndexNoPanic(structVO, fIndex)
+			if fIndex == nil {
+				continue
+			}
+			// if there is an alias, we write that as the key instead
+			key := col
+			if alias, found := options.Aliases[col]; found {
+				key = alias
+			}
 
-				if data.Kind() == reflect.Pointer {
-					// if we hit a nil pointer, we need to add special handling to ensure the struct still gets built and values are zeroed
-					if data.IsNil() {
-						sf := structTO.FieldByIndex(fIndex)
-						// generate a zero value of the type
-						data = reflect.New(sf.Type)
-						if data.Kind() == reflect.Pointer {
-							data = data.Elem()
-						}
-
-						// if the underlying type is struct, construct it
-						if data.Kind() == reflect.Struct {
-							if _, err := g.SetP(data.Interface(), col); err != nil {
-								return "", err
-							}
-							continue
-						} else if data.Kind() == reflect.Pointer && data.IsNil() { // if still nil, just write "nil"
-							if _, err := g.SetP("nil", col); err != nil {
-								return "", err
-							}
-							continue
-						}
-						// allow processing to resume
-					} else { // just dereference and return to normal handling
-						data = data.Elem()
-					}
-				}
-				// if there is an alias, we write that as the key instead
-				if alias, found := options.Aliases[col]; found {
-					col = alias
-				}
-
-				// path collisions should only occur if a parent and its child where specified AND the parent is nil.
-				// The best way to handle this would be to treat the parent as a zero struct
-				// TODO perform or remove me
-
-				switch data.Type().Kind() {
-				case reflect.Float32:
-					if !data.CanFloat() {
-						return "", errFailedKindAssert("float", "Float32")
-					}
-					if _, err := g.SetP(float32(data.Float()), col); err != nil {
-						return "", err
-					}
-				case reflect.Float64:
-					if !data.CanFloat() {
-						return "", errFailedKindAssert("float", "Float64")
-					}
-					if _, err := g.SetP(float64(data.Float()), col); err != nil {
-						return "", err
-					}
-				case reflect.Int:
-					if !data.CanInt() {
-						return "", errFailedKindAssert("int", "Int")
-					}
-					if _, err := g.SetP(int(data.Int()), col); err != nil {
-						return "", err
-					}
-				case reflect.Int8:
-					if !data.CanInt() {
-						return "", errFailedKindAssert("int", "Int8")
-					}
-					if _, err := g.SetP(int8(data.Int()), col); err != nil {
-						return "", err
-					}
-				case reflect.Int16:
-					if !data.CanInt() {
-						return "", errFailedKindAssert("int", "Int16")
-					}
-					if _, err := g.SetP(int16(data.Int()), col); err != nil {
-						return "", err
-					}
-				case reflect.Int32:
-					if !data.CanInt() {
-						return "", errFailedKindAssert("int", "Int32")
-					}
-					if _, err := g.SetP(int32(data.Int()), col); err != nil {
-						return "", err
-					}
-				case reflect.Int64:
-					if !data.CanInt() {
-						return "", errFailedKindAssert("int", "Int64")
-					}
-					g.SetP(data.Int(), col)
-				case reflect.Complex64:
-					if !data.CanComplex() {
-						return "", errFailedKindAssert("complex", "Complex64")
-					}
-					v := complex64(data.Complex())
-					gC := gComplex[float32]{Real: real(v), Imaginary: imag(v)}
-					if _, err := g.SetP(gC, col); err != nil {
-						return "", err
-					}
-				case reflect.Complex128:
-					if !data.CanComplex() {
-						return "", errFailedKindAssert("complex", "Complex128")
-					}
-					v := data.Complex()
-					gC := gComplex[float64]{Real: real(v), Imaginary: imag(v)}
-					if _, err := g.SetP(gC, col); err != nil {
-						return "", err
-					}
-				case reflect.Array, reflect.Slice:
-					// arrays must be iterated through and rebuilt to retain
-					// proper typing
-					g.ArrayP(col)
-					// append each item in the array
-					iCount := data.Len()
-					for i := range iCount {
-						g.ArrayAppendP(data.Index(i).Interface(), col)
-					}
-				case reflect.Uint:
-					if !data.CanUint() {
-						return "", errFailedKindAssert("uint", "Uint")
-					}
-					if _, err := g.SetP(uint(data.Uint()), col); err != nil {
-						return "", err
-					}
-				case reflect.Uint8:
-					if !data.CanUint() {
-						return "", errFailedKindAssert("uint", "Uint8")
-					}
-					if _, err := g.SetP(uint8(data.Uint()), col); err != nil {
-						return "", err
-					}
-				case reflect.Uint16:
-					if !data.CanUint() {
-						return "", errFailedKindAssert("uint", "Uint16")
-					}
-					if _, err := g.SetP(uint16(data.Uint()), col); err != nil {
-						return "", err
-					}
-				case reflect.Uint32:
-					if !data.CanUint() {
-						return "", errFailedKindAssert("uint", "Uint32")
-					}
-					if _, err := g.SetP(uint32(data.Uint()), col); err != nil {
-						return "", err
-					}
-				case reflect.Uint64:
-					if !data.CanUint() {
-						return "", errFailedKindAssert("uint", "Uint64")
-					}
-					if _, err := g.SetP(data.Uint(), col); err != nil {
-						return "", err
-					}
-				case reflect.String:
-					v := data.String()
-					g.SetP(v, col)
-				default: // unsupported type, default to string
-					g.SetP(fmt.Sprintf("%v", data), col)
-				}
+			// a nil anywhere on the path stops the walk there
+			data := fieldByIndexNoPanic(structVO, fIndex)
+			// jsonValue makes it a real JSON null, not "nil" or "" or "null"
+			if _, err := g.SetP(jsonValue(data), key); err != nil {
+				return "", err
 			}
 		}
-		bldr.WriteString(g.String())
-		bldr.WriteRune(',') // new entry
+		sb.WriteString(g.String())
+		sb.WriteRune(',') // new entry
 	}
-	toRet := strings.TrimSuffix(bldr.String(), ",") // chomp final comma
+	toRet := strings.TrimSuffix(sb.String(), ",") // chomp final comma
 
 	return toRet + "]", nil // close JSON array
+}
+
+// jsonValue coerces the given data into its JSON type so type mapping are more consistent.
+// It relies on json.Marshal, except where it can't (ex: for unexported and `complex` fields).
+// These fields are marshaled via `Kind` switch.
+//
+// Nil pointers and interfaces become nil (JSON null).
+func jsonValue(data reflect.Value) any {
+	// keep emitting [] for nil slices, rather than encoding/json's null,
+	// unless the type has its own encoding (ex: a nil json.RawMessage is null)
+	if data.Kind() == reflect.Slice && data.IsNil() && !hasCustomEncoding(data) {
+		return []any{}
+	}
+	if data.CanInterface() {
+		if b, err := json.Marshal(data.Interface()); err == nil {
+			return json.RawMessage(b)
+		}
+	}
+
+	// field is unencodable (ex: NaN, complex, a channel); fall back to by-kind handling
+	switch data.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if data.IsNil() {
+			return nil
+		}
+		return jsonValue(data.Elem())
+	case reflect.Bool:
+		return data.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return data.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return data.Uint()
+	case reflect.Float32, reflect.Float64:
+		f := data.Float()
+		// JSON has no NaN or Inf, so this is a crap-shoot; just make it consistent
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return strconv.FormatFloat(f, 'g', -1, 64)
+		}
+		if data.Kind() == reflect.Float32 { // encode at 32-bit precision (0.1, not 0.10000000149011612)
+			return float32(f)
+		}
+		return f
+	case reflect.Complex64, reflect.Complex128:
+		// complex numbers have no JSON representation, fall back to our wrapper
+		v := data.Complex()
+		if data.Kind() == reflect.Complex64 {
+			return gComplex[float32]{Real: float32(real(v)), Imaginary: float32(imag(v))}
+		}
+		return gComplex[float64]{Real: real(v), Imaginary: imag(v)}
+	case reflect.String:
+		return data.String()
+	case reflect.Array, reflect.Slice:
+		// rebuild element by element to retain proper typing
+		arr := make([]any, data.Len())
+		for i := range arr {
+			arr[i] = jsonValue(data.Index(i))
+		}
+		return arr
+	default:
+		return fmt.Sprintf("%v", data)
+	}
+}
+
+var (
+	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+// hasCustomEncoding returns true if v's type (or a pointer to it) implements json.Marshaler or
+// encoding.TextMarshaler.
+// We always check *T as it covers both pointer and value receivers. Pretty neat, hunh?
+func hasCustomEncoding(v reflect.Value) bool {
+	pt := reflect.PointerTo(v.Type())
+	return pt.Implements(jsonMarshalerType) || pt.Implements(textMarshalerType)
 }
 
 // ToJSONExclude is BROKEN UNTIL Gabs ISSUE#141 IS RESOLVED

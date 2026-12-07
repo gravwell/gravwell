@@ -360,9 +360,9 @@ func Test_listOutput(t *testing.T) {
 		{[]string{"Plant"}, formatCSV, "Plant\n" + "vines\n" + "\n" + "no popo"},
 		{[]string{"Plant", "Robot"}, formatCSV, "Plant,munch\n" + "vines,[]\n" + ",[]\n" + "no popo,[]"},
 		{[]string{"Export.YV.YungCuz", "Robot", "Rogue"}, formatJSON, `[` +
-			`{"Export":{"YV":{"YungCuz":"nil"}},"Rogue":{"Real":0,"Imaginary":0},"munch":[]},` +
+			`{"Export":{"YV":{"YungCuz":null}},"Rogue":{"Real":0,"Imaginary":0},"munch":[]},` +
 			`{"Export":{"YV":{"YungCuz":"yung fam"}},"Rogue":{"Real":0,"Imaginary":0},"munch":[]},` +
-			`{"Export":{"YV":{"YungCuz":"nil"}},"Rogue":{"Real":-1,"Imaginary":9},"munch":[]}` +
+			`{"Export":{"YV":{"YungCuz":null}},"Rogue":{"Real":-1,"Imaginary":9},"munch":[]}` +
 			`]`,
 		},
 		{[]string{"Rogue", "Plant", "Robot", "Export.YV.YungCuz"}, formatTable,

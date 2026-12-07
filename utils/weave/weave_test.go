@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"go/format"
 	"math"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
+	"github.com/google/uuid"
 )
 
 type fauxInt int
@@ -468,7 +470,7 @@ func TestToCSV(t *testing.T) {
 		}
 		got := ToCSV(data, []string{"Name", "Description", "Labels"}, CSVOptions{Aliases: map[string]string{"Labels": "tags, all"}})
 		want := "Name,Description,\"tags, all\"\n" +
-			"plain,no specials,[a b]\n" +
+			"plain,no specials,\"[\"\"a\"\",\"\"b\"\"]\"\n" + // slices are JSON-encoded
 			"comma,\"this, that, and the other\",[]\n" +
 			"quote,\"say \"\"hi\"\"\",[]\n" +
 			"newline,\"line one\nline two\r\nline three\",[]\n" +
@@ -1426,7 +1428,7 @@ func TestToJSON(t *testing.T) {
 	})
 
 	t.Run("traverse nil struct", func(t *testing.T) {
-		// this test checks that nils will be printed any time value paths require stepping through a nil struct
+		// this test checks that a nil anywhere on a value's path is a JSON null, rather than a zero value
 
 		// define struct with pointer
 		type ptrstruct struct {
@@ -1467,7 +1469,7 @@ func TestToJSON(t *testing.T) {
 				}{},
 			}
 
-			want := "[{\"a\":1,\"ptr\":{\"b\":\"nil\",\"z\":0}}]"
+			want := "[{\"a\":1,\"ptr\":{\"b\":null,\"z\":0}}]"
 
 			actual, err := ToJSON([]ptrstruct{st}, []string{"a", "ptr.b", "ptr.z"}, JSONOptions{})
 			if err != nil {
@@ -1483,7 +1485,7 @@ func TestToJSON(t *testing.T) {
 				a: 1,
 			}
 
-			want := "[{\"a\":1,\"ptr\":{\"b\":\"nil\",\"z\":0}}]"
+			want := "[{\"a\":1,\"ptr\":{\"b\":null,\"z\":null}}]"
 
 			actual, err := ToJSON([]ptrstruct{st}, []string{"a", "ptr.b", "ptr.z"}, JSONOptions{})
 			if err != nil {
@@ -1512,7 +1514,7 @@ func TestToJSON(t *testing.T) {
 				a: 1,
 			}
 
-			want := "[{\"a\":1,\"ptr\":{\"b\":\"nil\",\"ptr2\":{\"ptr3\":{\"z\":\"\"}}}}]"
+			want := "[{\"a\":1,\"ptr\":{\"b\":null,\"ptr2\":{\"ptr3\":{\"z\":null}}}}]"
 
 			actual, err := ToJSON([]nest{st}, []string{"a", "ptr.b", "ptr.ptr2.ptr3.z"}, JSONOptions{})
 			if err != nil {
@@ -1541,7 +1543,7 @@ func TestToJSON(t *testing.T) {
 				a: 1,
 			}
 
-			want := "[{\"a\":1,\"ptr\":{\"b\":\"nil\",\"ptr2\":{\"ptr3\":{\"z\":\"\"}}}}]"
+			want := "[{\"a\":1,\"ptr\":{\"b\":null,\"ptr2\":{\"ptr3\":{\"z\":null}}}}]"
 
 			actual, err := ToJSON([]*nest{st}, []string{"a", "ptr.b", "ptr.ptr2.ptr3.z"}, JSONOptions{})
 			if err != nil {
@@ -2125,8 +2127,9 @@ func TestStructFieldsAll(t *testing.T) {
 			[]string{"Exported", "Normal"},
 			CSVOptions{},
 		)
+		// times are printed via MarshalText (RFC3339), not Go's default String format
 		wantOut := "Exported,Normal\n" +
-			now.String() + ",normal"
+			now.Format(time.RFC3339Nano) + ",normal"
 		if out != wantOut {
 			t.Fatalf("expected \"%s\", got %s", wantOut, out)
 		}
@@ -2169,7 +2172,7 @@ func TestStructFieldsAll(t *testing.T) {
 // TestOpaqueValueRendersViaStringer guards against the failure mode found in
 // review of the IsOpaqueValue change: opting a type out of struct-field
 // recursion (via IsOpaqueValue) is not enough on its own for it to render
-// sensibly through ToCSV/ToTable. Those call valueToString, which falls back
+// sensibly through ToCSV/ToTable. Those call csvValueString, which falls back
 // to fmt.Sprintf("%v", v) for anything that isn't a Stringer -- for a struct
 // with only unexported fields, that prints a raw dump of its private state
 // (e.g. "{ true}") instead of something a user can read. A type needs BOTH
@@ -2370,5 +2373,92 @@ func TestGoFormatStruct(t *testing.T) {
 				t.Errorf("got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// ToJSON must keep each value's JSON type (agents parse this output), and ToCSV must print values
+// unambiguously.
+func TestJSONTyping(t *testing.T) {
+	type inner struct{ N int }
+	type typed struct {
+		Admin   bool
+		When    time.Time
+		Nilptr  *int
+		NilSt   *inner
+		ID      uuid.UUID
+		IP      net.IP
+		Raw     json.RawMessage
+		Labels  []string
+		NoLabel []string
+		Meta    map[string]int
+	}
+	when := time.Date(2026, 12, 3, 17, 20, 35, 500000000, time.UTC)
+	id := uuid.MustParse("52985695-ae81-4e82-ba1d-bce54f96def7")
+	data := []typed{{
+		Admin:  false,
+		When:   when,
+		ID:     id,
+		IP:     net.ParseIP("10.0.0.1"),
+		Raw:    json.RawMessage(`{"k":[1,2]}`),
+		Labels: []string{"a b", "c"},
+		Meta:   map[string]int{"x": 1},
+	}}
+	cols := []string{"Admin", "When", "Nilptr", "NilSt.N", "ID", "IP", "Raw", "Labels", "NoLabel", "Meta"}
+
+	t.Run("json", func(t *testing.T) {
+		out, err := ToJSON(data, cols, JSONOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []map[string]any
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("invalid JSON %q: %v", out, err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("expected 1 object, got %d: %s", len(got), out)
+		}
+		g := got[0]
+		want := map[string]any{
+			"Admin":   false,
+			"When":    "2026-12-03T17:20:35.5Z",
+			"Nilptr":  nil,
+			"NilSt":   map[string]any{"N": nil},
+			"ID":      id.String(),
+			"IP":      "10.0.0.1",
+			"Raw":     map[string]any{"k": []any{float64(1), float64(2)}},
+			"Labels":  []any{"a b", "c"},
+			"NoLabel": []any{},
+			"Meta":    map[string]any{"x": float64(1)},
+		}
+		if !reflect.DeepEqual(want, g) {
+			t.Errorf("wrong typing\n---got---\n%#v\n---want---\n%#v\n---raw---\n%s", g, want, out)
+		}
+	})
+	t.Run("csv", func(t *testing.T) {
+		out := ToCSV(data, cols, CSVOptions{})
+		recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+		if err != nil {
+			t.Fatalf("invalid CSV %q: %v", out, err)
+		}
+		if len(recs) != 2 {
+			t.Fatalf("expected a header and 1 row, got %d", len(recs))
+		}
+		want := []string{"false", "2026-12-03T17:20:35.5Z", "nil", "nil", id.String(), "10.0.0.1",
+			`{"k":[1,2]}`, `["a b","c"]`, "[]", `{"x":1}`}
+		if !reflect.DeepEqual(want, recs[1]) {
+			t.Errorf("wrong cells\n---got---\n%q\n---want---\n%q", recs[1], want)
+		}
+	})
+}
+
+// unexported float32s skip encoding/json, so the by-kind fallback must keep 32-bit precision
+func TestJSONUnexportedFloat32(t *testing.T) {
+	type s struct{ f float32 }
+	out, err := ToJSON([]s{{f: 0.1}}, []string{"f"}, JSONOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"f":0.1}]`; out != want {
+		t.Errorf("want %s, got %s", want, out)
 	}
 }
