@@ -1,5 +1,3 @@
-//go:build ci
-
 /*************************************************************************
  * Copyright 2025 Gravwell, Inc. All rights reserved.
  * Contact: <legal@gravwell.io>
@@ -308,4 +306,104 @@ func TestFlagsDoNotShadowAncestors(t *testing.T) {
 	if n := len(root.Commands()); n < 10 {
 		t.Fatalf("root only has %d children; was the tree fully built?", n)
 	}
+}
+
+func Test_isNoInteractive(t *testing.T) {
+	// clilog needs to be spinning
+	if err := clilog.Init(path.Join(t.TempDir(), t.Name()+".log"), "DEBUG"); err != nil {
+		t.Fatal("failed to spin up logger: ", err)
+	}
+
+	// allocate a pty to stand in for a terminal on stdin/stdout.
+	// If we cannot (ex: non-linux), cases that require a terminal are skipped.
+	tty, ttyErr := openPTY(t)
+
+	tests := []struct {
+		name         string
+		args         []string
+		skipRegister bool // do not register --no-interactive on the flagset
+		setEnv       bool // set cfgdir.EnvNoInteractive
+		envValue     string
+		stdinTTY     bool
+		stdoutTTY    bool
+		want         bool
+	}{
+		{name: "interactive", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "flag", args: []string{"--" + ft.NoInteractive.Name()},
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "flag explicitly false", args: []string{"--" + ft.NoInteractive.Name() + "=false"},
+			stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "flag shorthand", args: []string{"-" + ft.NoInteractive.Shorthand()},
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "env", setEnv: true, envValue: "1", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "env empty value", setEnv: true, envValue: "", // presence alone should disable
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "env false value", setEnv: true, envValue: "false", // any value disables
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "stdin is not a tty", stdinTTY: false, stdoutTTY: true, want: true},
+		{name: "stdout is not a tty", stdinTTY: true, stdoutTTY: false, want: true},
+		{name: "neither is a tty", stdinTTY: false, stdoutTTY: false, want: true},
+		{name: "flag unregistered", skipRegister: true,
+			stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "flag unregistered, env set", skipRegister: true, setEnv: true, envValue: "1",
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "flag unregistered, not a tty", skipRegister: true,
+			stdinTTY: false, stdoutTTY: false, want: true},
+		{name: "all", args: []string{"--" + ft.NoInteractive.Name()}, setEnv: true, envValue: "1",
+			stdinTTY: false, stdoutTTY: false, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if (tt.stdinTTY || tt.stdoutTTY) && ttyErr != nil {
+				t.Skip("failed to allocate a pty: ", ttyErr)
+			}
+
+			// build and parse the flagset
+			fs := new(pflag.FlagSet)
+			if !tt.skipRegister {
+				ft.NoInteractive.Register(fs)
+			}
+			if err := fs.Parse(tt.args); err != nil {
+				t.Fatal(err)
+			}
+
+			// prep the environment.
+			// t.Setenv first so the original value (if any) is restored after an Unsetenv.
+			t.Setenv(cfgdir.EnvNoInteractive, tt.envValue)
+			if !tt.setEnv {
+				if err := os.Unsetenv(cfgdir.EnvNoInteractive); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// swap stdin and stdout for a tty or a pipe, as requested
+			origStdin, origStdout := os.Stdin, os.Stdout
+			t.Cleanup(func() { os.Stdin, os.Stdout = origStdin, origStdout })
+			os.Stdin = ttyOrPipe(t, tt.stdinTTY, tty)
+			os.Stdout = ttyOrPipe(t, tt.stdoutTTY, tty)
+
+			got := isNoInteractive(fs)
+
+			// restore immediately so test output is not swallowed
+			os.Stdin, os.Stdout = origStdin, origStdout
+			if got != tt.want {
+				t.Errorf("isNoInteractive() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// ttyOrPipe returns tty if wantTTY, otherwise one end of a fresh pipe (which is never a terminal).
+// Pipe ends are closed on test cleanup.
+func ttyOrPipe(t *testing.T, wantTTY bool, tty *os.File) *os.File {
+	t.Helper()
+	if wantTTY {
+		return tty
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal("failed to create pipe: ", err)
+	}
+	t.Cleanup(func() { r.Close(); w.Close() })
+	return r
 }
