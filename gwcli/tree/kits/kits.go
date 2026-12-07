@@ -914,7 +914,9 @@ func build() action.Pair {
 						Icon:         from.Icon,
 						Banner:       from.Banner,
 						Cover:        from.Cover,
-						ConfigMacros: from.ConfigMacros,
+					}
+					for _, cm := range from.ConfigMacros {
+						priorKBR.ConfigMacros = append(priorKBR.ConfigMacros, cm.KitConfigMacroCreate)
 					}
 
 					for _, item := range from.Items {

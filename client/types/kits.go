@@ -29,12 +29,18 @@ var (
 	ErrInvalidId   = errors.New("invalid KitItem ID")
 )
 
+// KitConfigMacroCreate is the subset of KitConfigMacro used when issuing a KitBuildRequest.
+type KitConfigMacroCreate struct {
+	MacroName    string // The name of the macro which will be created
+	Description  string // a verbose description of what this *does*
+	DefaultValue string // Should be defined at kit creation time
+	Type         string // defaults to "STRING"
+}
+
 type KitConfigMacro struct {
-	MacroName     string // The name of the macro which will be created
-	Description   string // a verbose description of what this *does*
-	DefaultValue  string // Should be defined at kit creation time
+	KitConfigMacroCreate
+
 	Value         string // Set by the UI when preparing for installation
-	Type          string // "TAG" or "OTHER"
 	InstalledByID string // if the macro already exists, the ID of the kit that installed it
 }
 
@@ -194,7 +200,7 @@ type KitBuildRequest struct {
 	Banner                string            `json:",omitempty"`
 	Cover                 string            `json:",omitempty"`
 	Dependencies          []KitDependency   `json:",omitempty"`
-	ConfigMacros          []KitConfigMacro
+	ConfigMacros          []KitConfigMacroCreate
 	AutomationDeployRules map[string]AutomationDeployConfig
 	BuildDate             time.Time
 }
