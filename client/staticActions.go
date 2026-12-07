@@ -298,7 +298,7 @@ func (c *Client) methodStaticPushURL(method, url string, sendObj, recvObj any, o
 // search's renderer (e.g. "json", "csv", "text", "pcap", "lookupdata",
 // "ipexist", "archive"). An optional set of [types.RowSelection] values may
 // narrow results to specific ranges or individual rows, and an optional
-// [types.Timeframe] may restrict results to a particular time window.
+// [types.SearchDownloadTimeframe] may restrict results to a particular time window.
 //
 // On success, the returned [types.SearchDownloadResponse] includes a
 // DownloadResourceURL for retrieving the prepared results, the number of
@@ -316,7 +316,7 @@ func (c *Client) SearchDownloadRequest(id string, req types.SearchDownloadReques
 // (see [types.SearchDownloadRequest]). The format must be supported by the
 // search's renderer ("json", "csv", "text", "pcap", "lookupdata", "ipexist",
 // "archive"). An optional set of [types.RowSelection] values may narrow results
-// to specific ranges or individual rows, and an optional [types.Timeframe] may
+// to specific ranges or individual rows, and an optional [types.SearchDownloadTimeframe] may
 // restrict results to a particular time window.
 //
 // On success, the returned [types.SearchDownloadResponse] includes a
