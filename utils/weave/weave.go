@@ -315,8 +315,11 @@ func fieldByIndexNoPanic(start reflect.Value, index []int) reflect.Value {
 	return step
 }
 
-// cellString coerces a reflect value into a CSV/table cell.
-// It honours encoding.TextMarshaler and JSON-encodes slices, arrays, and maps.
+// cellString coerces a reflect value into the text of a CSV or table cell.
+// It honours encoding.TextMarshaler;
+// uses String() for structs that have it;
+// and JSON-encodes slices, arrays, maps, and other structs so they are unambiguous
+// (["a b","c"] rather than [a b c], {"D":1} rather than {1}).
 //
 // Nil pointers are empty cells; anything else falls back to fmt's %v.
 func cellString(v reflect.Value, opts json.Options) string {
@@ -329,17 +332,23 @@ func cellString(v reflect.Value, opts json.Options) string {
 				return string(b)
 			}
 		}
+		if s, ok := reflect.TypeAssert[fmt.Stringer](v); ok && reflect.Indirect(v).Kind() == reflect.Struct {
+			return s.String()
+		}
 	}
 	if v.Kind() == reflect.Pointer { // a pointer has its target's methods, so only deref after
 		v = v.Elem()
 	}
 	switch v.Kind() {
-	case reflect.Slice, reflect.Array, reflect.Map:
+	case reflect.Slice, reflect.Array, reflect.Map, reflect.Struct:
 		// we rely on the JSON marshaler here to ensure that
 		// 1) custom marshaling is preserved and
 		// 2) they print unambiguously (ex: as `["a b","c"]`` rather than `[a b c]`)`
 		if v.CanInterface() { // json/v2 writes nil slices and maps as [] and {}
-			if b, err := json.Marshal(v.Interface(), opts); err == nil {
+			b, err := json.Marshal(v.Interface(), opts)
+			// a struct of only unexported fields would encode as {}; %v at least shows its values
+			hidesFields := v.Kind() == reflect.Struct && string(b) == "{}" && v.NumField() > 0
+			if err == nil && !hidesFields {
 				return string(b)
 			}
 		}

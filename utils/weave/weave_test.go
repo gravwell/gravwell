@@ -2382,7 +2382,7 @@ func TestJSONTyping(t *testing.T) {
 			t.Fatalf("expected a header and 1 row, got %d", len(recs))
 		}
 		want := []string{"false", "2026-12-03T17:20:35.5Z", "", "", id.String(), "10.0.0.1",
-			`{"k":[1,2]}`, `["a b","c"]`, "[]", `{"x":1}`, "{}", "1.5s", "{1s}"}
+			`{"k":[1,2]}`, `["a b","c"]`, "[]", `{"x":1}`, "{}", "1.5s", `{"D":1000000000}`}
 		if !reflect.DeepEqual(want, recs[1]) {
 			t.Errorf("wrong cells\n---got---\n%q\n---want---\n%q", recs[1], want)
 		}
@@ -2509,5 +2509,24 @@ func TestTableCellsMatchCSV(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("table is missing %q:\n%s", want, got)
 		}
+	}
+}
+
+// struct cells: JSON, unless the struct names its own text or would encode as an empty {}
+func TestStructCells(t *testing.T) {
+	type hidden struct{ a, b int }
+	type row struct {
+		Plain  struct{ A, B int }
+		Hidden hidden
+		Opaque opaqueWrapper
+	}
+	got := ToCSV([]row{{Hidden: hidden{1, 2}, Opaque: opaqueWrapper{}}}, []string{"Plain", "Hidden", "Opaque"}, CSVOptions{})
+	recs, err := csv.NewReader(strings.NewReader(got)).ReadAll()
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("bad CSV %q: %v", got, err)
+	}
+	want := []string{`{"A":0,"B":0}`, "{1 2}", opaqueWrapper{}.String()}
+	if !reflect.DeepEqual(recs[1], want) {
+		t.Errorf("want %q, got %q", want, recs[1])
 	}
 }

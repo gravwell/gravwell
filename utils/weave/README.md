@@ -112,6 +112,15 @@ Both render cells the same way:
 
 - Values implementing `encoding.TextMarshaler` are printed via `MarshalText`.
 
-- Slices, arrays, and maps are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`), using `DefaultEncodeOptions` (+ `CSVOptions.EncodingOptions` for ToCSV).
+- Structs with a `String()` method (ex: `OpaqueValue` wrappers) are printed with it.
 
-- A nil pointer value becomes an empty cell.
+- Slices, arrays, maps, and other structs are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`; `{"D":1}`, not `{1}`), using `DefaultEncodeOptions` (plus any `CSVOptions.EncodingOptions`, for ToCSV).
+
+- A nil pointer anywhere on a column's path is an empty cell.
+
+- A struct whose fields are all unexported (and has no `String()`) falls back to Go's `%v`, as JSON would show it as `{}`.
+
+# TODOs
+
+- [ ] Create ToCSVExclude, consuming column list as blacklist
+- [ ] Make qualified column names case-insensitive
