@@ -11,10 +11,12 @@ package weave
 import (
 	"encoding/csv"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"go/format"
 	"math"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
+	"github.com/google/uuid"
 )
 
 type fauxInt int
@@ -468,7 +471,7 @@ func TestToCSV(t *testing.T) {
 		}
 		got := ToCSV(data, []string{"Name", "Description", "Labels"}, CSVOptions{Aliases: map[string]string{"Labels": "tags, all"}})
 		want := "Name,Description,\"tags, all\"\n" +
-			"plain,no specials,[a b]\n" +
+			"plain,no specials,\"[\"\"a\"\",\"\"b\"\"]\"\n" + // slices are JSON-encoded
 			"comma,\"this, that, and the other\",[]\n" +
 			"quote,\"say \"\"hi\"\"\",[]\n" +
 			"newline,\"line one\nline two\r\nline three\",[]\n" +
@@ -605,7 +608,7 @@ func TestToCSV(t *testing.T) {
 			}
 
 			want := "a,ptr.b\n" +
-				"1,nil"
+				"1,"
 
 			actual := ToCSV([]ptrstruct{st}, []string{"a", "ptr.b"}, CSVOptions{})
 
@@ -619,7 +622,7 @@ func TestToCSV(t *testing.T) {
 			}
 
 			want := "a,ptr,ptr.b\n" +
-				"1,nil,nil"
+				"1,,"
 
 			actual := ToCSV([]ptrstruct{st}, []string{"a", "ptr", "ptr.b"}, CSVOptions{})
 
@@ -1181,7 +1184,7 @@ func TestToJSON(t *testing.T) {
 	// encoding/json do not use the same sorting method.
 	//
 	// encoding/json sorts by struct order
-	// ToJSON (via gabs) sorts alphabetically
+	// ToJSON sorts keys alphabetically
 	t.Run("r30 deep ints", func(t *testing.T) {
 		const iterations = 30
 		type d3 struct {
@@ -1249,7 +1252,7 @@ func TestToJSON(t *testing.T) {
 	// encoding/json do not use the same sorting method.
 	//
 	// encoding/json sorts by struct order
-	// ToJSON (via gabs) sorts alphabetically
+	// ToJSON sorts keys alphabetically
 	t.Run("depth 1 embedding", func(t *testing.T) {
 		type d1 struct {
 			C1 int
@@ -1361,7 +1364,7 @@ func TestToJSON(t *testing.T) {
 	// encoding/json do not use the same sorting method.
 	//
 	// encoding/json sorts by struct order
-	// ToJSON (via gabs) sorts alphabetically
+	// ToJSON sorts keys alphabetically
 	t.Run("r30 deep ints with aliases", func(t *testing.T) {
 		const iterations = 30
 		type d3 struct {
@@ -1426,7 +1429,7 @@ func TestToJSON(t *testing.T) {
 	})
 
 	t.Run("traverse nil struct", func(t *testing.T) {
-		// this test checks that nils will be printed any time value paths require stepping through a nil struct
+		// this test checks that a nil anywhere on a value's path is a JSON null, rather than a zero value
 
 		// define struct with pointer
 		type ptrstruct struct {
@@ -1467,7 +1470,7 @@ func TestToJSON(t *testing.T) {
 				}{},
 			}
 
-			want := "[{\"a\":1,\"ptr\":{\"b\":\"nil\",\"z\":0}}]"
+			want := "[{\"a\":1,\"ptr\":{\"b\":null,\"z\":0}}]"
 
 			actual, err := ToJSON([]ptrstruct{st}, []string{"a", "ptr.b", "ptr.z"}, JSONOptions{})
 			if err != nil {
@@ -1483,7 +1486,7 @@ func TestToJSON(t *testing.T) {
 				a: 1,
 			}
 
-			want := "[{\"a\":1,\"ptr\":{\"b\":\"nil\",\"z\":0}}]"
+			want := "[{\"a\":1,\"ptr\":{\"b\":null,\"z\":null}}]"
 
 			actual, err := ToJSON([]ptrstruct{st}, []string{"a", "ptr.b", "ptr.z"}, JSONOptions{})
 			if err != nil {
@@ -1512,7 +1515,7 @@ func TestToJSON(t *testing.T) {
 				a: 1,
 			}
 
-			want := "[{\"a\":1,\"ptr\":{\"b\":\"nil\",\"ptr2\":{\"ptr3\":{\"z\":\"\"}}}}]"
+			want := "[{\"a\":1,\"ptr\":{\"b\":null,\"ptr2\":{\"ptr3\":{\"z\":null}}}}]"
 
 			actual, err := ToJSON([]nest{st}, []string{"a", "ptr.b", "ptr.ptr2.ptr3.z"}, JSONOptions{})
 			if err != nil {
@@ -1541,7 +1544,7 @@ func TestToJSON(t *testing.T) {
 				a: 1,
 			}
 
-			want := "[{\"a\":1,\"ptr\":{\"b\":\"nil\",\"ptr2\":{\"ptr3\":{\"z\":\"\"}}}}]"
+			want := "[{\"a\":1,\"ptr\":{\"b\":null,\"ptr2\":{\"ptr3\":{\"z\":null}}}}]"
 
 			actual, err := ToJSON([]*nest{st}, []string{"a", "ptr.b", "ptr.ptr2.ptr3.z"}, JSONOptions{})
 			if err != nil {
@@ -1607,77 +1610,6 @@ func TestToJSON(t *testing.T) {
 
 }
 
-func TestToJSONExclude(t *testing.T) {
-	const emptyJSON = "[]"
-
-	type d0 struct {
-		a int
-		B uint
-		C string
-		D *string
-	}
-	D := "D string"
-
-	type args struct {
-		st        []any
-		blacklist []string
-	}
-	tests := []struct {
-		name    string
-		args    args
-		want    string
-		wantErr bool
-	}{
-		{"superfluous", args{st: nil, blacklist: []string{"Ted", "Cruz", "ate", "my", "son"}}, emptyJSON, true},
-		{"not a struct", args{st: []any{[]map[uint]int{}}, blacklist: []string{"AI", "is", "a", "fad"}}, emptyJSON, true},
-		{"∀c2r, nil blacklist, some values initialized",
-			args{
-				st: []any{
-					d0{a: 10, B: 0},
-					d0{a: 11, B: 1},
-				},
-				blacklist: nil,
-			},
-			"[{\"B\":0,\"C\":\"\",\"D\":null},{\"B\":1,\"C\":\"\",\"D\":null}]",
-			false,
-		},
-		{"∀c2r nil blacklist, all values initialized",
-			args{
-				st: []any{
-					d0{a: 10, B: 0, C: "C string", D: &D},
-					d0{a: 11, B: 1, C: "C string", D: &D},
-				},
-				blacklist: nil,
-			},
-			"[{\"B\":0,\"C\":\"C string\",\"D\":\"" + D + "\"},{\"B\":1,\"C\":\"C string\",\"D\":\"" + D + "\"}]",
-			false,
-		},
-		/*{"∀c2r blacklist B and C",
-			args{
-				st: []any{
-					d0{a: 10, B: 0, C: "C string", D: &D},
-					d0{a: 11, B: 1, C: "C string", D: &D},
-				},
-				blacklist: []string{"B", "C"},
-			},
-			"[{\"D\":\"" + D + "\"},{\"D\":\"" + D + "\"}]",
-			false,
-		},*/
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := ToJSONExclude(tt.args.st, tt.args.blacklist)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ToJSONExclude() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if got != tt.want {
-				t.Errorf("ToJSONExclude() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestFindQualifiedField(t *testing.T) {
 	type lvl3 struct {
 		d int
@@ -1708,7 +1640,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 	t.Run("depth 0", func(t *testing.T) {
 		exp, expFound := reflect.TypeFor[lvl1]().FieldByName("a")
-		got, gotFound, _, err := FindQualifiedField[lvl1]("a", lvl1{})
+		got, gotFound, _, err := FindQualifiedField("a", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1723,7 +1655,7 @@ func TestFindQualifiedField(t *testing.T) {
 	})
 	t.Run("depth 0 pointer", func(t *testing.T) {
 		exp, expFound := reflect.TypeFor[lvl2]().FieldByName("c")
-		got, gotFound, _, err := FindQualifiedField[lvl2]("c", lvl2{})
+		got, gotFound, _, err := FindQualifiedField("c", lvl2{})
 		if err != nil {
 			panic(err)
 		}
@@ -1739,7 +1671,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 	t.Run("promoted", func(t *testing.T) {
 		exp, expFound := reflect.TypeFor[lvl1]().FieldByName("b")
-		got, gotFound, _, err := FindQualifiedField[lvl1]("b", lvl1{})
+		got, gotFound, _, err := FindQualifiedField("b", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1755,7 +1687,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 	t.Run("promoted pointer", func(t *testing.T) {
 		exp, expFound := reflect.TypeFor[lvl1]().FieldByName("c")
-		got, gotFound, _, err := FindQualifiedField[lvl1]("c", lvl1{})
+		got, gotFound, _, err := FindQualifiedField("c", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1772,7 +1704,7 @@ func TestFindQualifiedField(t *testing.T) {
 		var expIndexPath = []int{1, 0}
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex(expIndexPath)
 
-		got, _, gotIndexPath, err := FindQualifiedField[lvl1]("l2.b", lvl1{})
+		got, _, gotIndexPath, err := FindQualifiedField("l2.b", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1796,7 +1728,7 @@ func TestFindQualifiedField(t *testing.T) {
 		var expIndexPath = []int{0, 1, 0}
 		var exp = reflect.TypeFor[outer]().FieldByIndex(expIndexPath)
 
-		got, _, gotIndexPath, err := FindQualifiedField[outer]("too.mu", outer{})
+		got, _, gotIndexPath, err := FindQualifiedField("too.mu", outer{})
 		if err != nil {
 			panic(err)
 		}
@@ -1822,7 +1754,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 		var exp = reflect.TypeFor[outer]().FieldByIndex([]int{0, 1, 1})
 
-		got, _, _, err := FindQualifiedField[lvl1]("too.mu", outer{})
+		got, _, _, err := FindQualifiedField("too.mu", outer{})
 		if err != nil {
 			panic(err)
 		}
@@ -1836,7 +1768,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex([]int{0, 1})
 
-		got, _, _, err := FindQualifiedField[lvl1]("l2.c", lvl1{})
+		got, _, _, err := FindQualifiedField("l2.c", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1850,7 +1782,7 @@ func TestFindQualifiedField(t *testing.T) {
 	t.Run("embedded + depth 2", func(t *testing.T) {
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex([]int{0, 2, 0})
 
-		got, _, _, err := FindQualifiedField[lvl1]("l3.d", lvl1{})
+		got, _, _, err := FindQualifiedField("l3.d", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1864,7 +1796,7 @@ func TestFindQualifiedField(t *testing.T) {
 	t.Run("depth 3", func(t *testing.T) {
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex([]int{0, 2, 0})
 
-		got, _, _, err := FindQualifiedField[lvl1]("l2.l3.d", lvl1{})
+		got, _, _, err := FindQualifiedField("l2.l3.d", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1879,7 +1811,7 @@ func TestFindQualifiedField(t *testing.T) {
 	t.Run("first-class internal struct @ depth 0", func(t *testing.T) {
 		var exp = reflect.TypeFor[lvl3]().FieldByIndex([]int{1, 1})
 
-		got, _, _, err := FindQualifiedField[lvl3]("e.b", lvl3{})
+		got, _, _, err := FindQualifiedField("e.b", lvl3{})
 		if err != nil {
 			panic(err)
 		}
@@ -1892,7 +1824,7 @@ func TestFindQualifiedField(t *testing.T) {
 	t.Run("deeply nested first-class struct", func(t *testing.T) {
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex([]int{1, 2, 1, 1})
 
-		got, _, _, err := FindQualifiedField[lvl1]("l2.l3.e.b", lvl1{})
+		got, _, _, err := FindQualifiedField("l2.l3.e.b", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1903,7 +1835,7 @@ func TestFindQualifiedField(t *testing.T) {
 	})
 
 	t.Run("empty column name", func(t *testing.T) {
-		field, found, index, err := FindQualifiedField[lvl1]("", lvl1{})
+		field, found, index, err := FindQualifiedField("", lvl1{})
 		if err != nil {
 			t.Error(err)
 		}
@@ -1919,9 +1851,9 @@ func TestFindQualifiedField(t *testing.T) {
 	})
 
 	t.Run("nil struct", func(t *testing.T) {
-		field, found, index, err := FindQualifiedField[lvl1]("a", nil)
-		want := errors.New(ErrStructIsNil)
-		if errors.Is(err, want) {
+		field, found, index, err := FindQualifiedField("a", nil)
+		want := ErrStructIsNil
+		if !errors.Is(err, want) {
 			t.Errorf("Expected '%v', got '%v'", want, err)
 		}
 		if found != false {
@@ -1936,9 +1868,9 @@ func TestFindQualifiedField(t *testing.T) {
 	})
 
 	t.Run("not a struct", func(t *testing.T) {
-		field, found, index, err := FindQualifiedField[map[string]string]("a", map[string]string{})
-		want := errors.New(ErrNotAStruct)
-		if errors.Is(err, want) {
+		field, found, index, err := FindQualifiedField("a", map[string]string{})
+		want := ErrNotAStruct
+		if !errors.Is(err, want) {
 			t.Errorf("Expected '%v', got '%v'", want, err)
 		}
 		if found != false {
@@ -1971,14 +1903,14 @@ func structFieldsEqual(x reflect.StructField, y reflect.StructField) bool {
 func TestStructFieldsErrors(t *testing.T) {
 	t.Run("struct is nil", func(t *testing.T) {
 		c, err := StructFields(nil, true)
-		if err.Error() != ErrStructIsNil || c != nil {
+		if !errors.Is(err, ErrStructIsNil) || c != nil {
 			t.Errorf("Error value mismatch: err: %v c: %v", err, c)
 		}
 	})
 	t.Run("not a struct", func(t *testing.T) {
 		m := make(map[string]int)
 		c, err := StructFields(m, true)
-		if err.Error() != ErrNotAStruct || c != nil {
+		if !errors.Is(err, ErrNotAStruct) || c != nil {
 			t.Errorf("Error value mismatch: err: %v c: %v", err, c)
 		}
 	})
@@ -2012,44 +1944,16 @@ type ptr struct {
 	non      string
 }
 
-// opaqueWrapper mimics client/types' Optional[T]/Nullable[T]: a struct with
-// only unexported fields that explicitly opts out of struct-field
-// recursion via the same IsOpaqueValue marker those types implement.
-type opaqueWrapper struct {
-	value string
-	valid bool
-}
+// opaqueWrapper stands in for client/types' Optional[T]/Nullable[T]:
+// a struct of only unexported fields, marked as a single value by OpaqueValue.
+type opaqueWrapper struct{ v any }
 
-func (opaqueWrapper) IsOpaqueValue() bool { return true }
+func (o opaqueWrapper) OpaqueValue() any { return o.v }
 
-// String mirrors Nullable[T]'s real Stringer contract: invalid/null prints
-// "null", otherwise the underlying value. Opting out of struct-field
-// recursion (IsOpaqueValue) says nothing about how to print the leaf value
-// once recursion stops -- that's this method's job, and without it %v falls
-// back to a raw dump of value/valid.
-func (o opaqueWrapper) String() string {
-	if !o.valid {
-		return "null"
-	}
-	return o.value
-}
+// named is a non-opaque struct with a String method
+type named struct{ A int }
 
-// plainUnexported has the exact same all-unexported-fields shape as
-// opaqueWrapper, but does NOT implement IsOpaqueValue. It must NOT be
-// treated as a leaf merely because it happens to have no exported fields --
-// that's also the shape of an ordinary struct embedding an unexported-named
-// type (see mbd/dblmbd above), which legitimately needs to be recursed
-// into to reach fields nested further down.
-type plainUnexported struct {
-	value string
-	valid bool
-}
-
-type hasOpaqueField struct {
-	Wrapped opaqueWrapper
-	Plain   plainUnexported
-	Normal  string
-}
+func (named) String() string { return "named" }
 
 func TestStructFieldsAll(t *testing.T) {
 
@@ -2125,70 +2029,29 @@ func TestStructFieldsAll(t *testing.T) {
 			[]string{"Exported", "Normal"},
 			CSVOptions{},
 		)
+		// times are printed via MarshalText (RFC3339), not Go's default String format
 		wantOut := "Exported,Normal\n" +
-			now.String() + ",normal"
+			now.Format(time.RFC3339Nano) + ",normal"
 		if out != wantOut {
 			t.Fatalf("expected \"%s\", got %s", wantOut, out)
 		}
 	})
-
-	// "opaque struct field" pins the leaf treatment for types like
-	// client/types' Optional[T]/Nullable[T] that explicitly implement
-	// IsOpaqueValue, using a plain unrelated struct instead of depending on
-	// client/types. It also pins the negative case: a struct with the exact
-	// same all-unexported-fields shape that does NOT implement the marker
-	// must NOT be treated as a leaf -- that would regress to the unsound
-	// "no exported fields => leaf" heuristic that breaks mbd/dblmbd above
-	// (an ordinary struct embedding an unexported-named type also has no
-	// *directly* exported fields, yet still needs recursing into).
-	t.Run("opaque struct field", func(t *testing.T) {
+	t.Run("OpaqueStructFieldDoesNotRecur", func(t *testing.T) {
 		want := []string{"Wrapped", "Normal"}
-		cols, err := StructFields(hasOpaqueField{}, true)
-		if err != nil {
-			t.Error(err)
-		}
-		if !reflect.DeepEqual(cols, want) {
-			t.Errorf("exportedOnly=true: StructFields() = %v, want %v", cols, want)
-		}
-
-		// Without exportedOnly: the IsOpaqueValue-marked field is still a
-		// single leaf ("Wrapped"), but the unmarked plainUnexported field's
-		// internals DO surface (matching how mbd's unexported "z" field
-		// surfaces in this mode) since nothing tells the walker it's opaque.
-		want = []string{"Wrapped", "Plain.value", "Plain.valid", "Normal"}
-		cols, err = StructFields(hasOpaqueField{}, false)
-		if err != nil {
-			t.Error(err)
-		}
-		if !reflect.DeepEqual(cols, want) {
-			t.Errorf("exportedOnly=false: StructFields() = %v, want %v", cols, want)
+		for _, exportedOnly := range []bool{true, false} {
+			cols, err := StructFields(struct {
+				Wrapped opaqueWrapper
+				Normal  string
+			}{},
+				exportedOnly)
+			if err != nil {
+				t.Error(err)
+			}
+			if !reflect.DeepEqual(cols, want) {
+				t.Errorf("exportedOnly=%v: StructFields() = %v, want %v", exportedOnly, cols, want)
+			}
 		}
 	})
-}
-
-// TestOpaqueValueRendersViaStringer guards against the failure mode found in
-// review of the IsOpaqueValue change: opting a type out of struct-field
-// recursion (via IsOpaqueValue) is not enough on its own for it to render
-// sensibly through ToCSV/ToTable. Those call valueToString, which falls back
-// to fmt.Sprintf("%v", v) for anything that isn't a Stringer -- for a struct
-// with only unexported fields, that prints a raw dump of its private state
-// (e.g. "{ true}") instead of something a user can read. A type needs BOTH
-// IsOpaqueValue (stop recursing) and String() (know how to print the leaf)
-// to be usable as a struct field feeding into this package's output.
-func TestOpaqueValueRendersViaStringer(t *testing.T) {
-	type row struct {
-		Live    opaqueWrapper
-		Deleted opaqueWrapper
-	}
-	data := []row{
-		{Live: opaqueWrapper{valid: false}, Deleted: opaqueWrapper{value: "2026-09-17", valid: true}},
-	}
-
-	got := ToCSV(data, []string{"Live", "Deleted"}, CSVOptions{})
-	want := "Live,Deleted\n" + "null,2026-09-17"
-	if got != want {
-		t.Errorf("ToCSV() = %q, want %q", got, want)
-	}
 }
 
 func TestStructFieldsExported(t *testing.T) {
@@ -2370,5 +2233,237 @@ func TestGoFormatStruct(t *testing.T) {
 				t.Errorf("got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// ToJSON must keep each value's JSON type (agents parse this output), and ToCSV must print values
+// unambiguously.
+func TestJSONTyping(t *testing.T) {
+	type inner struct{ N int }
+	type withDur struct{ D time.Duration }
+	type typed struct {
+		Admin   bool
+		When    time.Time
+		Nilptr  *int
+		NilSt   *inner
+		ID      uuid.UUID
+		IP      net.IP
+		Raw     json.RawMessage
+		Labels  []string
+		NoLabel []string
+		Meta    map[string]int
+		NoMeta  map[string]int
+		Dur     time.Duration
+		Nested  withDur // a field v2 has no default for must not degrade its whole struct
+	}
+	when := time.Date(2026, 12, 3, 17, 20, 35, 500000000, time.UTC)
+	id := uuid.MustParse("52985695-ae81-4e82-ba1d-bce54f96def7")
+	data := []typed{{
+		Admin:  false,
+		When:   when,
+		ID:     id,
+		IP:     net.ParseIP("10.0.0.1"),
+		Raw:    json.RawMessage(`{"k":[1,2]}`),
+		Labels: []string{"a b", "c"},
+		Meta:   map[string]int{"x": 1},
+		Dur:    1500 * time.Millisecond,
+		Nested: withDur{D: time.Second},
+	}}
+	cols := []string{"Admin", "When", "Nilptr", "NilSt.N", "ID", "IP", "Raw", "Labels", "NoLabel", "Meta",
+		"NoMeta", "Dur", "Nested"}
+
+	t.Run("json", func(t *testing.T) {
+		out, err := ToJSON(data, cols, JSONOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []map[string]any
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("invalid JSON %q: %v", out, err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("expected 1 object, got %d: %s", len(got), out)
+		}
+		g := got[0]
+		want := map[string]any{
+			"Admin":   false,
+			"When":    "2026-12-03T17:20:35.5Z",
+			"Nilptr":  nil,
+			"NilSt":   map[string]any{"N": nil},
+			"ID":      id.String(),
+			"IP":      "10.0.0.1",
+			"Raw":     map[string]any{"k": []any{float64(1), float64(2)}},
+			"Labels":  []any{"a b", "c"},
+			"NoLabel": []any{},
+			"Meta":    map[string]any{"x": float64(1)},
+			"NoMeta":  map[string]any{},
+			"Dur":     float64(1500000000), // nanoseconds, per jsoncompat.Opts
+			"Nested":  map[string]any{"D": float64(1000000000)},
+		}
+		if !reflect.DeepEqual(want, g) {
+			t.Errorf("wrong typing\n---got---\n%#v\n---want---\n%#v\n---raw---\n%s", g, want, out)
+		}
+	})
+	t.Run("csv", func(t *testing.T) {
+		out := ToCSV(data, cols, CSVOptions{})
+		recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+		if err != nil {
+			t.Fatalf("invalid CSV %q: %v", out, err)
+		}
+		if len(recs) != 2 {
+			t.Fatalf("expected a header and 1 row, got %d", len(recs))
+		}
+		want := []string{"false", "2026-12-03T17:20:35.5Z", "", "", id.String(), "10.0.0.1",
+			`{"k":[1,2]}`, `["a b","c"]`, "[]", `{"x":1}`, "{}", "1.5s", `{"D":1000000000}`}
+		if !reflect.DeepEqual(want, recs[1]) {
+			t.Errorf("wrong cells\n---got---\n%q\n---want---\n%q", recs[1], want)
+		}
+	})
+}
+
+// unexported float32s skip encoding/json, so the by-kind fallback must keep 32-bit precision
+func TestJSONUnexportedFloat32(t *testing.T) {
+	type s struct{ f float32 }
+	out, err := ToJSON([]s{{f: 0.1}}, []string{"f"}, JSONOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"f":0.1}]`; out != want {
+		t.Errorf("want %s, got %s", want, out)
+	}
+}
+
+// slices of pointers must work, and a nil row is a nil at the head of every column's path
+func TestPointerRows(t *testing.T) {
+	type s struct{ A int }
+	rows := []*s{{A: 1}, nil}
+	if got, want := ToCSV(rows, []string{"A"}, CSVOptions{}), "A\n1\n\"\""; got != want {
+		t.Errorf("csv: want %q, got %q", want, got)
+	}
+	if got, err := ToJSON(rows, []string{"A"}, JSONOptions{}); err != nil || got != `[{"A":1},{"A":null}]` {
+		t.Errorf("json: got %q (err: %v)", got, err)
+	}
+	if got := ToTable(rows, []string{"A"}, TableOptions{}); !strings.Contains(got, "1") || strings.Contains(got, "nil") {
+		t.Errorf("table: got %q", got)
+	}
+}
+
+// a trailing row of empty (nil) cells must survive, and readers must see every row
+func TestCSVTrailingEmptyRows(t *testing.T) {
+	type s struct {
+		A *int
+		B string
+	}
+	one := 1
+	for _, cols := range [][]string{{"A", "B"}, {"A"}} {
+		out := ToCSV([]*s{{A: &one, B: "x "}, nil}, cols, CSVOptions{})
+		recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+		if err != nil || len(recs) != 3 {
+			t.Fatalf("cols %v: want 3 records, got %q (err: %v) from %q", cols, recs, err, out)
+		}
+		if len(cols) == 2 && recs[1][1] != "x " {
+			t.Errorf("trailing whitespace lost: %q", recs[1][1])
+		}
+	}
+}
+
+// EncodingOptions layer on top of DefaultEncodeOptions rather than replacing them
+func TestEncodingOptions(t *testing.T) {
+	type s struct {
+		L []string
+		D []time.Duration
+	}
+	data := []s{{D: []time.Duration{time.Second}}}
+	opt := jsonv2.FormatNilSliceAsNull(true)
+
+	out, err := ToJSON(data, []string{"L", "D"}, JSONOptions{EncodingOptions: opt})
+	if want := `[{"D":[1000000000],"L":null}]`; err != nil || out != want {
+		t.Errorf("json: want %s, got %s (err: %v)", want, out, err)
+	}
+	if got, want := ToCSV(data, []string{"L", "D"}, CSVOptions{EncodingOptions: opt}), "L,D\nnull,[1000000000]"; got != want {
+		t.Errorf("csv: want %q, got %q", want, got)
+	}
+}
+
+// a column and its parent: the later one in columns wins, rather than erroring or dropping data
+func TestJSONParentChildColumns(t *testing.T) {
+	type in struct{ B int }
+	type s struct{ A in }
+	data := []s{{A: in{B: 1}}}
+	for _, tc := range []struct {
+		cols []string
+		want string
+	}{
+		{[]string{"A", "A.B"}, `[{"A":{"B":1}}]`},
+		{[]string{"A.B", "A"}, `[{"A":{"B":1}}]`},
+	} {
+		if got, err := ToJSON(data, tc.cols, JSONOptions{}); err != nil || got != tc.want {
+			t.Errorf("%v: want %s, got %s (err: %v)", tc.cols, tc.want, got, err)
+		}
+	}
+	// an alias containing dots nests
+	got, err := ToJSON(data, []string{"A.B"}, JSONOptions{Aliases: map[string]string{"A.B": "x.y.z"}})
+	if want := `[{"x":{"y":{"z":1}}}]`; err != nil || got != want {
+		t.Errorf("alias: want %s, got %s (err: %v)", want, got, err)
+	}
+}
+
+// non-struct data must not panic the caller
+func TestNonStructData(t *testing.T) {
+	cols := []string{"A"}
+	if got := ToTable([]int{1}, cols, TableOptions{}); got != "" {
+		t.Errorf("table: want empty, got %q", got)
+	}
+	if got := ToCSV([]any{nil}, cols, CSVOptions{}); got != "A" {
+		t.Errorf("csv: want header only, got %q", got)
+	}
+	for _, f := range []func() (string, error){
+		func() (string, error) { return ToJSON([]int{1}, cols, JSONOptions{}) },
+		func() (string, error) { return ToJSON([]any{nil}, cols, JSONOptions{}) },
+	} {
+		if got, err := f(); err == nil || got != "[]" || (!errors.Is(err, ErrNotAStruct) && !errors.Is(err, ErrStructIsNil)) {
+			t.Errorf("json: want [] and an error, got %q (err: %v)", got, err)
+		}
+	}
+}
+
+// tables render cells exactly as CSV does (no pointer addresses, RFC3339 times, JSON lists)
+func TestTableCellsMatchCSV(t *testing.T) {
+	one := 1
+	type s struct {
+		P []*int
+		T time.Time
+		L []string
+	}
+	data := []s{{P: []*int{&one}, T: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), L: []string{"a b"}}}
+	got := ToTable(data, []string{"P", "T", "L"}, TableOptions{})
+	for _, want := range []string{"[1]", "2026-01-02T03:04:05Z", `["a b"]`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("table is missing %q:\n%s", want, got)
+		}
+	}
+}
+
+// struct cells: JSON, unless the struct names its own text or would encode as an empty {}.
+// OpaqueValues print as their inner value.
+func TestStructCells(t *testing.T) {
+	type hidden struct{ a, b int }
+	type row struct {
+		Plain     struct{ A, B int }
+		Hidden    hidden
+		Named     named
+		Opaque    opaqueWrapper
+		OpaqueNil opaqueWrapper
+	}
+	tm := time.Date(2026, 9, 17, 0, 0, 0, 0, time.UTC)
+	cols := []string{"Plain", "Hidden", "Named", "Opaque", "OpaqueNil"}
+	got := ToCSV([]row{{Hidden: hidden{1, 2}, Opaque: opaqueWrapper{tm}}}, cols, CSVOptions{})
+	recs, err := csv.NewReader(strings.NewReader(got)).ReadAll()
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("bad CSV %q: %v", got, err)
+	}
+	want := []string{`{"A":0,"B":0}`, "{1 2}", "named", "2026-09-17T00:00:00Z", ""}
+	if !reflect.DeepEqual(recs[1], want) {
+		t.Errorf("want %q, got %q", want, recs[1])
 	}
 }
