@@ -343,11 +343,6 @@ func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p st
 // if a match is found, we check if it matches the current filter, if not, we delete the follower
 // if it does, we update the name and leave.  If no match is found, we delete the follower
 func (f *FilterManager) RenameFollower(fpath string) error {
-	//get file path and base name
-	stid := FileName{
-		FilePath: fpath,
-	}
-
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
 
@@ -366,8 +361,12 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 	//check filters and their base locations to see if the file showed up anywhere else
 	var found bool
 	for i, v := range f.filters {
-		//check if we have an active follower
-		stid.BaseName = v.bname
+		//check if we have an active follower; build the key per filter, a
+		//rename below must not change the key the next filter looks up
+		stid := FileName{
+			BaseName: v.bname,
+			FilePath: fpath,
+		}
 		flw, ok := f.followers[stid]
 		if !ok {
 			continue
@@ -422,10 +421,13 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 					flw.Close()
 					return errors.New("failed to find state on rename")
 				}
-				stid.FilePath = p
-				flw.setFileName(stid)
-				f.states[stid] = st
-				f.followers[stid] = flw
+				nid := FileName{
+					BaseName: v.bname,
+					FilePath: p,
+				}
+				flw.setFileName(nid)
+				f.states[nid] = st
+				f.followers[nid] = flw
 				//return nil
 			}
 		}
