@@ -47,7 +47,6 @@ type Session struct {
 	LastHit     time.Time
 	UDets       *User `json:",omitempty"`
 	TempSession bool
-	Synced      bool
 }
 
 func (s *Session) Encode() ([]byte, error) {
@@ -188,11 +187,6 @@ type UserPatch struct {
 
 type UserAddGroups struct {
 	GIDs []int32
-}
-
-type AdminActionResp struct {
-	UID   int32 `json:",omitempty"`
-	Admin bool  `json:",omitempty"`
 }
 
 type RenderModuleInfo struct {
