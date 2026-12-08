@@ -47,7 +47,6 @@ type Session struct {
 	LastHit     time.Time
 	UDets       *User `json:",omitempty"`
 	TempSession bool
-	Synced      bool
 }
 
 func (s *Session) Encode() ([]byte, error) {
