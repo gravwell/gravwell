@@ -197,9 +197,9 @@ func TestMotherCycle(t *testing.T) {
 				"│  Export.YV.   │     Fast      │     Robot     │     Rogue     │\n" +
 				"│    YungCuz    │               │               │               │\n" +
 				"├───────────────┼───────────────┼───────────────┼───────────────┤\n" +
-				"│ yung cuz      │ plant         │ [1 2 3]       │ (0+3.14i)     │\n" +
+				"│ yung cuz      │ plant         │ [1,2,3]       │ (0+3.14i)     │\n" +
 				"├───────────────┼───────────────┼───────────────┼───────────────┤\n" +
-				"│ yung cuz      │ plant2        │ [2 3 4]       │ (3.14-2.4i)   │\n" +
+				"│ yung cuz      │ plant2        │ [2,3,4]       │ (3.14-2.4i)   │\n" +
 				"└───────────────┴───────────────┴───────────────┴───────────────┘",
 		},
 		{"as JSON with excluded defaults and pretty defined",

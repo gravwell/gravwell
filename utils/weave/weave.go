@@ -222,36 +222,10 @@ func GoFormatStructs(sts []any, exportedOnly bool, dotReplacement rune, pkg stri
 //
 // ! Returns just the header if no data are given or they are not structs.
 func ToCSV[Any any](st []Any, columns []string, options CSVOptions) string {
-	// DESIGN:
-	// We have a list of column, ordered.
-	// We have a map of column names -> field index.
-	// For each struct s in the list of structs:
-	//	iterate through the list of columns and use the map to fetch the
-	//	column/field's values by index, building the csv token by token
-
 	if len(columns) < 1 { // superfluous request
 		return ""
 	}
-
-	// generate header line, referencing aliases if relevant
-	var hdr string
-	if options.Aliases != nil {
-		var sb strings.Builder
-		for _, col := range columns {
-			if alias, found := options.Aliases[col]; found {
-				sb.WriteString(csvField(alias) + ",")
-			} else {
-				sb.WriteString(csvField(col) + ",")
-			}
-		}
-		hdr = sb.String()[:sb.Len()-1]
-	} else {
-		quoted := make([]string, len(columns))
-		for i, col := range columns {
-			quoted[i] = csvField(col)
-		}
-		hdr = strings.Join(quoted, ",")
-	}
+	hdr := csvRow(headerNames(columns, options.Aliases))
 
 	// test that there is actually data and that (at least the first) is a struct.
 	// if later structs do not match, that is a caller issue
@@ -262,45 +236,56 @@ func ToCSV[Any any](st []Any, columns []string, options CSVOptions) string {
 	if err != nil {
 		return hdr
 	}
-	opts := json.JoinOptions(DefaultEncodeOptions, options.EncodingOptions)
 
-	var csv strings.Builder // stores the actual data
-
-	for _, s := range st { // operate on each struct
-		row := stringifyStructCSV(s, columns, columnMap, opts)
-		if row == "" { // a lone empty cell would be a blank line, which CSV readers skip
-			row = `""`
+	var csv strings.Builder
+	csv.WriteString(hdr)
+	for _, row := range cells(st, columns, columnMap,
+		json.JoinOptions(DefaultEncodeOptions, options.EncodingOptions)) {
+		line := csvRow(row)
+		if line == "" { // a lone empty cell would be a blank line, which CSV readers skip
+			line = `""`
 		}
-		csv.WriteString(row + "\n")
+		csv.WriteString("\n" + line)
 	}
-
-	// only drop the final newline; TrimSpace would eat empty cells and whitespace in the last row
-	return strings.TrimSuffix(hdr+"\n"+csv.String(), "\n")
+	return csv.String()
 }
 
-// stringifyStructCSV returns a CSV row populated by the data in the struct that corresponds to
-// the columns.
-func stringifyStructCSV(s any, columns []string, columnMap map[string][]int, opts json.Options) string {
-	var row strings.Builder
-
-	// deconstruct the struct
-	structVals := reflect.ValueOf(s)
-
-	// search for each column
-	for _, col := range columns {
-		findices := columnMap[col]
-		if findices == nil {
-			// no matching field
-			// do nothing
-		} else {
-			// walk the indices to find value
-			// NOTE(rlandau): do NOT use FieldByIndex, as it panics if the indices walk a nil.
-			row.WriteString(csvField(csvValueString(fieldByIndexNoPanic(structVals, findices), opts)))
-		}
-		row.WriteString(",") // append comma to token
+// csvRow joins fields into a CSV row, quoting each as needed.
+func csvRow(fields []string) string {
+	quoted := make([]string, len(fields))
+	for i, f := range fields {
+		quoted[i] = csvField(f)
 	}
+	return strings.Join(quoted, ",")
+}
 
-	return strings.TrimSuffix(row.String(), ",")
+// headerNames returns columns with any aliases substituted.
+func headerNames(columns []string, aliases map[string]string) []string {
+	names := make([]string, len(columns))
+	for i, col := range columns {
+		names[i] = col
+		if alias, found := aliases[col]; found {
+			names[i] = alias
+		}
+	}
+	return names
+}
+
+// cells returns the text of each column (see cellString) for each element of st.
+// Columns that are not in columnMap are empty.
+func cells[Any any](st []Any, columns []string, columnMap map[string][]int, opts json.Options) [][]string {
+	rows := make([][]string, len(st))
+	for i, s := range st {
+		rows[i] = make([]string, len(columns))
+		v := reflect.ValueOf(s)
+		for k, col := range columns {
+			// NOTE(rlandau): do NOT use FieldByIndex, as it panics if the indices walk a nil.
+			if index := columnMap[col]; index != nil {
+				rows[i][k] = cellString(fieldByIndexNoPanic(v, index), opts)
+			}
+		}
+	}
+	return rows
 }
 
 // csvField returns field as a CSV token, quoted (with interior quotes doubled) if it would
@@ -329,11 +314,11 @@ func fieldByIndexNoPanic(start reflect.Value, index []int) reflect.Value {
 	return step
 }
 
-// csvValueString coerces a reflect value into a CSV cell.
+// cellString coerces a reflect value into a CSV/table cell.
 // It honours encoding.TextMarshaler and JSON-encodes slices, arrays, and maps.
 //
-// Nil pointers are empty cells (CSV's usual "missing"); anything else falls back to fmt's %v.
-func csvValueString(v reflect.Value, opts json.Options) string {
+// Nil pointers are empty cells; anything else falls back to fmt's %v.
+func cellString(v reflect.Value, opts json.Options) string {
 	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
 		return ""
 	}
@@ -378,28 +363,7 @@ func ToTable[Any any](st []Any, columns []string, options TableOptions) string {
 		return ""
 	}
 
-	var rows = make([][]string, len(st))
-
-	for i := range st { // operate on each struct
-		rows[i] = make([]string, len(columns))
-		// deconstruct the struct
-		structVals := reflect.ValueOf(st[i])
-		// search for each column
-		for k := range columns {
-			findicies := columnMap[columns[k]]
-			if findicies != nil {
-				data := fieldByIndexNoPanic(structVals, findicies)
-				if (data.Kind() == reflect.Pointer || data.Kind() == reflect.Interface) && data.IsNil() {
-					continue // the walk stopped at a nil; leave the cell empty, as CSV does
-				}
-				if data.Kind() == reflect.Pointer {
-					data = data.Elem()
-				}
-				// save the data into our row
-				rows[i][k] = fmt.Sprintf("%v", data)
-			}
-		}
-	}
+	rows := cells(st, columns, columnMap, DefaultEncodeOptions)
 
 	// generate the table
 	var tbl *table.Table
@@ -409,19 +373,7 @@ func ToTable[Any any](st []Any, columns []string, options TableOptions) string {
 		tbl = table.New()
 	}
 
-	// Resolve header titles, preferring aliases.
-	headers := make([]string, len(columns))
-	if len(options.Aliases) > 0 {
-		for i := range columns {
-			if alias, found := options.Aliases[columns[i]]; found {
-				headers[i] = alias
-			} else {
-				headers[i] = columns[i]
-			}
-		}
-	} else {
-		copy(headers, columns)
-	}
+	headers := headerNames(columns, options.Aliases)
 
 	// Wrap header titles that are too wide for their column, preferring to break after '.'.
 	// We deliberately do NOT use tbl.Headers(). lipgloss/table hard caps header rows to a

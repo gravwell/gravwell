@@ -2099,29 +2099,27 @@ func TestStructFieldsAll(t *testing.T) {
 	})
 }
 
-// TestOpaqueValueRendersViaStringer guards against the failure mode found in
-// review of the IsOpaqueValue change: opting a type out of struct-field
-// recursion (via IsOpaqueValue) is not enough on its own for it to render
-// sensibly through ToCSV/ToTable. Those call csvValueString, which falls back
-// to fmt.Sprintf("%v", v) for anything that isn't a Stringer -- for a struct
-// with only unexported fields, that prints a raw dump of its private state
-// (e.g. "{ true}") instead of something a user can read. A type needs BOTH
-// IsOpaqueValue (stop recursing) and String() (know how to print the leaf)
-// to be usable as a struct field feeding into this package's output.
+// pins the output of expected opaque types
+// (ex: a struct with exclusively unexported fields like our Optional[T]/Nullable[T] types).
+//
+// A type needs BOTH IsOpaqueValue (to stop recursing) and String() (to know how to print the leaf)
+// to be usable as a struct field in this package's output. Otherwise, it prints raw.
 func TestOpaqueValueRendersViaStringer(t *testing.T) {
-	type row struct {
-		Live    opaqueWrapper
-		Deleted opaqueWrapper
-	}
-	data := []row{
-		{Live: opaqueWrapper{valid: false}, Deleted: opaqueWrapper{value: "2026-09-17", valid: true}},
-	}
+	t.Run("FullyImplementOpaqueTypes", func(t *testing.T) {
+		type row struct {
+			Live    opaqueWrapper
+			Deleted opaqueWrapper
+		}
+		data := []row{
+			{Live: opaqueWrapper{valid: false}, Deleted: opaqueWrapper{value: "2026-09-17", valid: true}},
+		}
 
-	got := ToCSV(data, []string{"Live", "Deleted"}, CSVOptions{})
-	want := "Live,Deleted\n" + "null,2026-09-17"
-	if got != want {
-		t.Errorf("ToCSV() = %q, want %q", got, want)
-	}
+		got := ToCSV(data, []string{"Live", "Deleted"}, CSVOptions{})
+		want := "Live,Deleted\n" + "null,2026-09-17"
+		if got != want {
+			t.Errorf("ToCSV() = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestStructFieldsExported(t *testing.T) {
@@ -2493,6 +2491,23 @@ func TestNonStructData(t *testing.T) {
 	} {
 		if got, err := f(); err == nil || got != "[]" {
 			t.Errorf("json: want [] and an error, got %q (err: %v)", got, err)
+		}
+	}
+}
+
+// tables render cells exactly as CSV does (no pointer addresses, RFC3339 times, JSON lists)
+func TestTableCellsMatchCSV(t *testing.T) {
+	one := 1
+	type s struct {
+		P []*int
+		T time.Time
+		L []string
+	}
+	data := []s{{P: []*int{&one}, T: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), L: []string{"a b"}}}
+	got := ToTable(data, []string{"P", "T", "L"}, TableOptions{})
+	for _, want := range []string{"[1]", "2026-01-02T03:04:05Z", `["a b"]`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("table is missing %q:\n%s", want, got)
 		}
 	}
 }

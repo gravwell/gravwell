@@ -106,10 +106,12 @@ type A struct {
 
 - A nil pointer anywhere on a column's path is written as `null`; zero values are not invented for it. Nil slices and maps are written as `[]` and `{}`.
 
-## ToCSV
+## ToCSV and ToTable
 
-- Values implementing `encoding.TextMarshaler` are printed via `MarshalText` (ex: `time.Time` is RFC3339).
+Both render cells the same way:
 
-- Slices, arrays, and maps are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`), using `DefaultEncodeOptions` + `CSVOptions.EncodingOptions`.
+- Values implementing `encoding.TextMarshaler` are printed via `MarshalText`.
 
-- A nil pointer anywhere on a column's path is an empty cell (as it is in ToTable).
+- Slices, arrays, and maps are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`), using `DefaultEncodeOptions` (+ `CSVOptions.EncodingOptions` for ToCSV).
+
+- A nil pointer value becomes an empty cell.
