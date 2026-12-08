@@ -69,7 +69,7 @@ import (
 
 var profilerFile *os.File
 
-// isNoInteractive sets the global interactivity state (state.SetInteractive) by ORing the flag,
+// isNoInteractive determines interactivity by ORing the flag,
 // env var, and tty detection; any that come back true disable interactivity.
 func isNoInteractive(fs *pflag.FlagSet) (ni bool) {
 	// The intention of this workflow is make gwcli safe for AI agents;
