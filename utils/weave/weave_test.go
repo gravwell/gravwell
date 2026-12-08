@@ -2462,3 +2462,18 @@ func TestJSONUnexportedFloat32(t *testing.T) {
 		t.Errorf("want %s, got %s", want, out)
 	}
 }
+
+// slices of pointers must work, and a nil row is a nil at the head of every column's path
+func TestPointerRows(t *testing.T) {
+	type s struct{ A int }
+	rows := []*s{{A: 1}, nil}
+	if got, want := ToCSV(rows, []string{"A"}, CSVOptions{}), "A\n1\nnil"; got != want {
+		t.Errorf("csv: want %q, got %q", want, got)
+	}
+	if got, err := ToJSON(rows, []string{"A"}, JSONOptions{}); err != nil || got != `[{"A":1},{"A":null}]` {
+		t.Errorf("json: got %q (err: %v)", got, err)
+	}
+	if got := ToTable(rows, []string{"A"}, TableOptions{}); !strings.Contains(got, "1") || !strings.Contains(got, "nil") {
+		t.Errorf("table: got %q", got)
+	}
+}

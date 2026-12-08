@@ -255,7 +255,14 @@ func ToCSV[Any any](st []Any, columns []string, options CSVOptions) string {
 
 	// test that there is actually data and that (at least the first) is a struct.
 	// if later structs do not match, that is a caller issue
-	if len(st) < 1 || reflect.TypeOf(st[0]).Kind() != reflect.Struct {
+	if len(st) < 1 { // job's done
+		return hdr
+	}
+	t := reflect.TypeOf(st[0])
+	if t != nil && t.Kind() == reflect.Pointer { // deref
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct { // job's done
 		return hdr
 	}
 
@@ -377,33 +384,12 @@ func ToTable[Any any](st []Any, columns []string, options TableOptions) string {
 		for k := range columns {
 			findicies := columnMap[columns[k]]
 			if findicies != nil {
-				// manually step through the struct to check for nils.
-				// NOTE(rlandau): we use this instead of just passing the slice to FieldByIndex because FbI panics on attempting to step through a nil pointer.
-				// Panicking won't work for us.
-				var (
-					invalid bool
-					data    = structVals
-				)
-				for _, findex := range findicies {
-					// step one level lower
-					data = data.Field(findex)
-					if data.Kind() == reflect.Pointer {
-						if data.IsNil() { // stop traveling at a nil pointer
-							invalid = true
-							break
-						}
-						data = data.Elem() // otherwise, dereference to continue to delve
-					}
-					// data.Kind() != reflect.Struct
-				}
-
-				// if we failed to walk to the end of the indices,
-				if invalid {
-					rows[i][k] = "nil"
-					continue
-				}
-
+				data := fieldByIndexNoPanic(structVals, findicies)
 				if data.Kind() == reflect.Pointer {
+					if data.IsNil() { // the walk stopped at a nil
+						rows[i][k] = "nil"
+						continue
+					}
 					data = data.Elem()
 				}
 				// save the data into our row
@@ -476,11 +462,7 @@ func ToJSON[Any any](st []Any, columns []string, options JSONOptions) (string, e
 	sb.WriteRune('[') // open JSON array
 	for _, s := range st {
 		g := gabs.New()
-		structVO := reflect.ValueOf(s)
-		// deref the top level
-		if structVO.Kind() == reflect.Pointer {
-			structVO = structVO.Elem()
-		}
+		structVO := reflect.ValueOf(s) // fieldByIndexNoPanic handles a (nil) pointer row
 		for _, col := range columns {
 			// get value associated to this column
 			fIndex := columnMap[col]
