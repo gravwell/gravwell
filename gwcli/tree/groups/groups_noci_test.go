@@ -124,6 +124,22 @@ func TestComplete(t *testing.T) {
 		assert.Contains(t, stderr.String(), "Failed to add user ID 999999")
 		assert.Contains(t, stderr.String(), "some operations failed")
 	})
+	t.Run("associate with an out-of-range uid changes nothing", func(t *testing.T) {
+		var stdout, stderr strings.Builder
+		assert.Equal(t, 1, tree.Execute(
+			append(
+				testsupport.MetaArgs(t, false, testsupport.WithDefaults()),
+				"groups", "associate",
+				"--gid="+strconv.FormatInt(int64(groupID), 10),
+				"--uid=2,4294967295",
+			),
+			tree.ExecuteOptions{
+				Stdout: &stdout,
+				Stderr: &stderr,
+			},
+		))
+		assert.Empty(t, stdout.String())
+	})
 	t.Run("check that associate worked via `users`", func(t *testing.T) {
 		var stdout, stderr strings.Builder
 		assert.Zero(t, tree.Execute(
@@ -148,6 +164,22 @@ func TestComplete(t *testing.T) {
 		assert.Equal(t, "admin", m[0].Username)
 	})
 	t.Run("disassociate", func(t *testing.T) {
+		var stdout, stderr strings.Builder
+		assert.Zero(t, tree.Execute(
+			append(
+				testsupport.MetaArgs(t, false, testsupport.WithDefaults()),
+				"groups", "disassociate",
+				"--gid="+strconv.FormatInt(int64(groupID), 10),
+				"--uid=1",
+			),
+			tree.ExecuteOptions{
+				Stdout: &stdout,
+				Stderr: &stderr,
+			},
+		))
+		require.Empty(t, stderr.String())
+	})
+	t.Run("disassociate a user who is not a member", func(t *testing.T) {
 		var stdout, stderr strings.Builder
 		assert.Zero(t, tree.Execute(
 			append(
