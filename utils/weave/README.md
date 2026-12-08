@@ -113,9 +113,3 @@ type A struct {
 - Slices, arrays, and maps are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`), using `DefaultEncodeOptions` + `CSVOptions.EncodingOptions`.
 
 - A nil pointer anywhere on a column's path is an empty cell (as it is in ToTable).
-
-## ToJSONExclude
-
-The blacklist parameter is currently ineffectual due to a bug in how the JSON library (Gabs) `.Wrap()`s existing structures. I have opened a PR [#142](https://github.com/Jeffail/gabs/pull/142) to fix this.
-
-This function will instead output ALL exported fields at all depths.

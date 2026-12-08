@@ -553,40 +553,6 @@ func jsonValue(data reflect.Value, opts json.Options) any {
 	}
 }
 
-// ToJSONExclude is BROKEN UNTIL Gabs ISSUE#141 IS RESOLVED
-// Given an array of an arbitrary struct, outputs a JSON array containing the
-// data in the array of the struct, minus the blacklisted columns
-// Output is sorted alphabetically
-func ToJSONExclude[Any any](st []Any, blacklist []string) (string, error) {
-	if len(st) < 1 { // superfluous request
-		return "[]", errors.New(ErrStructIsNil)
-	}
-
-	// test the first struct is actually a struct
-	// if later structs do not match, that is a developer error
-	if reflect.TypeOf(st[0]).Kind() != reflect.Struct {
-		return "[]", errors.New(ErrNotAStruct)
-	}
-
-	var writer strings.Builder
-	writer.WriteRune('[')
-	for _, s := range st {
-		obj := gabs.Wrap(s)
-		// remove excluded colums
-		/*for _, col := range blacklist {
-			if err := obj.DeleteP(col); err != nil {
-				return "", fmt.Errorf("column %s: %v", col, err)
-			}
-		}*/
-		// add to array
-		writer.WriteString(obj.String())
-		writer.WriteString(",")
-	}
-
-	// chip, close, and return
-	return strings.TrimSuffix(writer.String(), ",") + "]", nil
-}
-
 // FindQualifiedField when given a fully qualified column name (ex: "outerstruct.innerstruct.field"),
 // finds the associated field, if it exists.
 //
