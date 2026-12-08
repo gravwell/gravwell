@@ -189,11 +189,6 @@ type UserAddGroups struct {
 	GIDs []int32
 }
 
-type AdminActionResp struct {
-	UID   int32 `json:",omitempty"`
-	Admin bool  `json:",omitempty"`
-}
-
 type RenderModuleInfo struct {
 	Name        string
 	Description string
