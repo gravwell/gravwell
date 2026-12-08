@@ -8,7 +8,16 @@
 
 package weave
 
-import "github.com/charmbracelet/lipgloss/table"
+import (
+	"encoding/json/v2"
+
+	"github.com/charmbracelet/lipgloss/table"
+	"github.com/gravwell/gravwell/v4/utils/jsoncompat"
+)
+
+// DefaultEncodeOptions are the json/v2 options weave encodes values with.
+// CSVOptions.EncodingOptions and JSONOptions.EncodingOptions are applied on top of these.
+var DefaultEncodeOptions = json.JoinOptions(jsoncompat.Opts, json.Deterministic(true))
 
 // TableOptions defines a set of modifiers that ToTable can take into account at Render time.
 // It is safe to pass an empty TableOptions struct.
@@ -37,10 +46,14 @@ type CSVOptions struct {
 	// unmatched aliases will be unused and native column names are case-sensitive.
 	// When writing headers, ToCSV will prefer an alias, if found.
 	Aliases map[string]string
+
+	// EncodingOptions are json/v2 options applied on top of DefaultEncodeOptions.
+	// ToCSV JSON-encodes slices, arrays, and maps (ex: json.FormatNilSliceAsNull(true)).
+	EncodingOptions json.Options
 }
 
-// JSONOptions defines a set of modifiers that ToCSV can take into account at Render time.
-// It is safe to pass an empty CSVOptions struct.
+// JSONOptions defines a set of modifiers that ToJSON can take into account at Render time.
+// It is safe to pass an empty JSONOptions struct.
 type JSONOptions struct {
 	// Aliases maps fully-dot-qualified field names -> display names.
 	// Keys must exactly match native column names (from StructFields());
@@ -50,4 +63,8 @@ type JSONOptions struct {
 	// As "." is illegal in JSON keys, including a "." in the alias implies a nesting.
 	// Ex: `A.B` will result in `A:{"B":<value>}`
 	Aliases map[string]string
+
+	// EncodingOptions are json/v2 options applied on top of DefaultEncodeOptions
+	// when encoding each value.
+	EncodingOptions json.Options
 }

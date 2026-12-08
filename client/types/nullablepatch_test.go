@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/gravwell/gravwell/v4/client/types"
-	"github.com/gravwell/gravwell/v4/utils/weave"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -85,14 +84,6 @@ func TestNullablePatchIn(t *testing.T) {
 		n.Omit()
 		requireNPState(t, n, true, false)
 		require.Empty(t, n.String())
-	})
-
-	t.Run("SatisfiesOpaqueValue", func(t *testing.T) {
-		// weave checks the field's (non-pointer) type, so value receivers are required
-		var n any = types.NullablePatchIn[string]{}
-		ov, ok := n.(weave.OpaqueValue)
-		require.True(t, ok)
-		require.True(t, ov.IsOpaqueValue())
 	})
 
 	t.Run("Apply", func(t *testing.T) {

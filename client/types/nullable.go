@@ -60,13 +60,14 @@ func (n Nullable[T]) IsZero() bool {
 	return false
 }
 
-// IsOpaqueValue reports that Nullable[T] is an opaque, self-marshaling
-// value: its own fields are private implementation detail, not a composite
-// record. Reflection-based tooling that walks a struct's fields (e.g. this
-// module's utils/weave package) should treat a Nullable[T] field as a
-// single leaf rather than recursing into it.
-func (n Nullable[T]) IsOpaqueValue() bool {
-	return true
+// OpaqueValue makes weave treat n as a single column rather than a struct to recurse into.
+//
+// A null n prints "null". JSON is still real `null`s.
+func (n Nullable[T]) OpaqueValue() any {
+	if n.IsNull() {
+		return "null"
+	}
+	return n.value
 }
 
 // MarshalJSONTo writes JSON null when n.IsNull(), and the marshaled value otherwise.
