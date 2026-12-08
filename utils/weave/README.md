@@ -87,8 +87,9 @@ As of v4, the following are guaranteed and changing them is considered breaking:
 
 Both render cells the same way:
 
+- `OpaqueValue` wrappers are printed as the value they return, by these same, following rules; nil is an empty cell.
 - Values implementing `encoding.TextMarshaler` are printed via `MarshalText` (ex: `time.Time` is RFC3339).
-- Structs with a `String()` method (ex: `OpaqueValue` wrappers) are printed with it.
+- Structs with a `String()` method are printed with it.
 - Slices, arrays, maps, and other structs are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`; `{"D":1}`, not `{1}`). A struct whose fields are all unexported (and has no `String()`) falls back to `%v`.
 - Everything else is `%v`.
 

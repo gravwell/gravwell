@@ -1944,44 +1944,16 @@ type ptr struct {
 	non      string
 }
 
-// opaqueWrapper mimics client/types' Optional[T]/Nullable[T]: a struct with
-// only unexported fields that explicitly opts out of struct-field
-// recursion via the same IsOpaqueValue marker those types implement.
-type opaqueWrapper struct {
-	value string
-	valid bool
-}
+// opaqueWrapper stands in for client/types' Optional[T]/Nullable[T]:
+// a struct of only unexported fields, marked as a single value by OpaqueValue.
+type opaqueWrapper struct{ v any }
 
-func (opaqueWrapper) IsOpaqueValue() bool { return true }
+func (o opaqueWrapper) OpaqueValue() any { return o.v }
 
-// String mirrors Nullable[T]'s real Stringer contract: invalid/null prints
-// "null", otherwise the underlying value. Opting out of struct-field
-// recursion (IsOpaqueValue) says nothing about how to print the leaf value
-// once recursion stops -- that's this method's job, and without it %v falls
-// back to a raw dump of value/valid.
-func (o opaqueWrapper) String() string {
-	if !o.valid {
-		return "null"
-	}
-	return o.value
-}
+// named is a non-opaque struct with a String method
+type named struct{ A int }
 
-// plainUnexported has the exact same all-unexported-fields shape as
-// opaqueWrapper, but does NOT implement IsOpaqueValue. It must NOT be
-// treated as a leaf merely because it happens to have no exported fields --
-// that's also the shape of an ordinary struct embedding an unexported-named
-// type (see mbd/dblmbd above), which legitimately needs to be recursed
-// into to reach fields nested further down.
-type plainUnexported struct {
-	value string
-	valid bool
-}
-
-type hasOpaqueField struct {
-	Wrapped opaqueWrapper
-	Plain   plainUnexported
-	Normal  string
-}
+func (named) String() string { return "named" }
 
 func TestStructFieldsAll(t *testing.T) {
 
@@ -2064,60 +2036,20 @@ func TestStructFieldsAll(t *testing.T) {
 			t.Fatalf("expected \"%s\", got %s", wantOut, out)
 		}
 	})
-
-	// "opaque struct field" pins the leaf treatment for types like
-	// client/types' Optional[T]/Nullable[T] that explicitly implement
-	// IsOpaqueValue, using a plain unrelated struct instead of depending on
-	// client/types. It also pins the negative case: a struct with the exact
-	// same all-unexported-fields shape that does NOT implement the marker
-	// must NOT be treated as a leaf -- that would regress to the unsound
-	// "no exported fields => leaf" heuristic that breaks mbd/dblmbd above
-	// (an ordinary struct embedding an unexported-named type also has no
-	// *directly* exported fields, yet still needs recursing into).
-	t.Run("opaque struct field", func(t *testing.T) {
+	t.Run("OpaqueStructFieldDoesNotRecur", func(t *testing.T) {
 		want := []string{"Wrapped", "Normal"}
-		cols, err := StructFields(hasOpaqueField{}, true)
-		if err != nil {
-			t.Error(err)
-		}
-		if !reflect.DeepEqual(cols, want) {
-			t.Errorf("exportedOnly=true: StructFields() = %v, want %v", cols, want)
-		}
-
-		// Without exportedOnly: the IsOpaqueValue-marked field is still a
-		// single leaf ("Wrapped"), but the unmarked plainUnexported field's
-		// internals DO surface (matching how mbd's unexported "z" field
-		// surfaces in this mode) since nothing tells the walker it's opaque.
-		want = []string{"Wrapped", "Plain.value", "Plain.valid", "Normal"}
-		cols, err = StructFields(hasOpaqueField{}, false)
-		if err != nil {
-			t.Error(err)
-		}
-		if !reflect.DeepEqual(cols, want) {
-			t.Errorf("exportedOnly=false: StructFields() = %v, want %v", cols, want)
-		}
-	})
-}
-
-// pins the output of expected opaque types
-// (ex: a struct with exclusively unexported fields like our Optional[T]/Nullable[T] types).
-//
-// A type needs BOTH IsOpaqueValue (to stop recursing) and String() (to know how to print the leaf)
-// to be usable as a struct field in this package's output. Otherwise, it prints raw.
-func TestOpaqueValueRendersViaStringer(t *testing.T) {
-	t.Run("FullyImplementOpaqueTypes", func(t *testing.T) {
-		type row struct {
-			Live    opaqueWrapper
-			Deleted opaqueWrapper
-		}
-		data := []row{
-			{Live: opaqueWrapper{valid: false}, Deleted: opaqueWrapper{value: "2026-09-17", valid: true}},
-		}
-
-		got := ToCSV(data, []string{"Live", "Deleted"}, CSVOptions{})
-		want := "Live,Deleted\n" + "null,2026-09-17"
-		if got != want {
-			t.Errorf("ToCSV() = %q, want %q", got, want)
+		for _, exportedOnly := range []bool{true, false} {
+			cols, err := StructFields(struct {
+				Wrapped opaqueWrapper
+				Normal  string
+			}{},
+				exportedOnly)
+			if err != nil {
+				t.Error(err)
+			}
+			if !reflect.DeepEqual(cols, want) {
+				t.Errorf("exportedOnly=%v: StructFields() = %v, want %v", exportedOnly, cols, want)
+			}
 		}
 	})
 }
@@ -2512,20 +2444,25 @@ func TestTableCellsMatchCSV(t *testing.T) {
 	}
 }
 
-// struct cells: JSON, unless the struct names its own text or would encode as an empty {}
+// struct cells: JSON, unless the struct names its own text or would encode as an empty {}.
+// OpaqueValues print as their inner value.
 func TestStructCells(t *testing.T) {
 	type hidden struct{ a, b int }
 	type row struct {
-		Plain  struct{ A, B int }
-		Hidden hidden
-		Opaque opaqueWrapper
+		Plain     struct{ A, B int }
+		Hidden    hidden
+		Named     named
+		Opaque    opaqueWrapper
+		OpaqueNil opaqueWrapper
 	}
-	got := ToCSV([]row{{Hidden: hidden{1, 2}, Opaque: opaqueWrapper{}}}, []string{"Plain", "Hidden", "Opaque"}, CSVOptions{})
+	tm := time.Date(2026, 9, 17, 0, 0, 0, 0, time.UTC)
+	cols := []string{"Plain", "Hidden", "Named", "Opaque", "OpaqueNil"}
+	got := ToCSV([]row{{Hidden: hidden{1, 2}, Opaque: opaqueWrapper{tm}}}, cols, CSVOptions{})
 	recs, err := csv.NewReader(strings.NewReader(got)).ReadAll()
 	if err != nil || len(recs) != 2 {
 		t.Fatalf("bad CSV %q: %v", got, err)
 	}
-	want := []string{`{"A":0,"B":0}`, "{1 2}", opaqueWrapper{}.String()}
+	want := []string{`{"A":0,"B":0}`, "{1 2}", "named", "2026-09-17T00:00:00Z", ""}
 	if !reflect.DeepEqual(recs[1], want) {
 		t.Errorf("want %q, got %q", want, recs[1])
 	}

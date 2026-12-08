@@ -316,17 +316,21 @@ func fieldByIndexNoPanic(start reflect.Value, index []int) reflect.Value {
 }
 
 // cellString coerces a reflect value into the text of a CSV or table cell.
-// It honours encoding.TextMarshaler;
+// It renders opaque types by type=checking their .OpaqueValue();
+// honours encoding.TextMarshaler;
 // uses String() for structs that have it;
 // and JSON-encodes slices, arrays, maps, and other structs so they are unambiguous
 // (["a b","c"] rather than [a b c], {"D":1} rather than {1}).
 //
 // Nil pointers are empty cells; anything else falls back to fmt's %v.
 func cellString(v reflect.Value, opts json.Options) string {
-	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
+	if !v.IsValid() || (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
 		return ""
 	}
 	if v.CanInterface() { // unexported values can't have methods called on them
+		if ov, ok := reflect.TypeAssert[OpaqueValue](v); ok {
+			return cellString(reflect.ValueOf(ov.OpaqueValue()), opts)
+		}
 		if tm, ok := reflect.TypeAssert[encoding.TextMarshaler](v); ok {
 			if b, err := tm.MarshalText(); err == nil {
 				return string(b)
@@ -655,16 +659,15 @@ func innerStructFields(qualification string, field reflect.StructField, exported
 	return columns
 }
 
-// OpaqueValue is implemented by wrapper types (e.g. client/types'
-// Optional[T]/Nullable[T]) that are conceptually a single value rather than
-// a composite record. Their own fields are private implementation detail:
-// delving into them via reflection would find nothing useful (with
-// exportedOnly) or leak internals as nonsensical qualified names (without
-// it). A type opts out of struct-field recursion by implementing this
-// method and returning true. Exported so packages outside this module can
-// mark their own wrapper types the same way.
+// OpaqueValue is implemented by types that represent a single value rather than a set of fields.
+// OpaqueValue()'s return value will be used in place of walking the type's fields,
+// immediately halting recursion.
+//
+// In ToJSON, a type's marshaler will take precedence for the actual output.
+//
+// Implement it on a value receiver; StructFields checks the field's type, not a pointer to it.
 type OpaqueValue interface {
-	IsOpaqueValue() bool
+	OpaqueValue() any
 }
 
 var opaqueValueType = reflect.TypeFor[OpaqueValue]()
