@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gravwell/gravwell/v3/ingest"
 	"github.com/gravwell/gravwell/v3/ingest/log"
@@ -149,7 +150,7 @@ func (f *FilterManager) expungeOldFiles() error {
 			return errors.New("Could not find any suitable file to stop watching to add new file.")
 		}
 
-		f.logger.Info("expunging old log file", log.KV("path", oldest.FilePath), log.KV("state", *oldest.state))
+		f.logger.Info("expunging old log file", log.KV("path", oldest.FilePath), log.KV("state", atomic.LoadInt64(oldest.state)))
 		_, err := f.nolockRemoveFollower(oldest.FilePath, false)
 		if err != nil {
 			return err
@@ -223,7 +224,13 @@ func (f *FilterManager) nolockDumpStates() error {
 	if err := f.stateFout.Truncate(0); err != nil {
 		return err
 	}
-	if err := gob.NewEncoder(f.stateFout).Encode(f.states); err != nil {
+	// followers update their offsets concurrently, so encode a snapshot
+	snap := make(map[FileName]*int64, len(f.states))
+	for k, v := range f.states {
+		off := atomic.LoadInt64(v)
+		snap[k] = &off
+	}
+	if err := gob.NewEncoder(f.stateFout).Encode(snap); err != nil {
 		return err
 	}
 	return nil
@@ -409,7 +416,6 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 				//just update the names
 				delete(f.followers, stid)
 
-				flw.FileName = stid
 				st, ok := f.states[stid]
 				delete(f.states, stid)
 				if !ok {
@@ -417,6 +423,7 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 					return errors.New("failed to find state on rename")
 				}
 				stid.FilePath = p
+				flw.setFileName(stid)
 				f.states[stid] = st
 				f.followers[stid] = flw
 				//return nil
@@ -473,7 +480,7 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 	}
 	var state int64
 	if fcfg.State != nil {
-		state = *fcfg.State
+		state = atomic.LoadInt64(fcfg.State)
 	}
 	f.logger.Info("following new file",
 		log.KV("path", fcfg.FilePath),
@@ -485,6 +492,8 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 		return err
 	}
 	f.followers[stid] = fl
+	// re-register the state; replacing an old follower above deleted it
+	f.states[stid] = fcfg.State
 	return nil
 }
 
@@ -594,7 +603,7 @@ func (f *FilterManager) checkState(wf watchedFile) (si *int64, hasWork bool, err
 				hasWork = true
 				si = f.addSeekInfo(v.bname, wf.pth)
 			}
-		} else if *si < wf.size {
+		} else if atomic.LoadInt64(si) < wf.size {
 			//we have a state, check if there is new data
 			hasWork = true
 		}
@@ -631,7 +640,7 @@ func (f *FilterManager) checkRename(fpath string, id FileId) (isRename bool, err
 					delete(f.states, k)
 					delete(f.followers, k)
 					k.FilePath = fpath
-					v.FilePath = fpath
+					v.setFileName(k)
 					f.states[k] = v.state
 					f.followers[k] = v
 					isRename = true
