@@ -65,7 +65,7 @@ Unexported fields can be selected too (`StructFields(<my_type>, false)` lists th
 
 # Guarantees
 
-Weave follow's the gravwell client library's versioning.
+Weave follows the gravwell client library's versioning.
 
 As of v4, the following are guaranteed and changing them is considered breaking:
 
