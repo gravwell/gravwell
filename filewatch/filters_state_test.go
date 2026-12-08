@@ -506,3 +506,56 @@ func TestLoadFileReplacedFileStartsAtZero(t *testing.T) {
 		t.Fatalf("state file has %d (present %v), want %d", v, ok, sz)
 	}
 }
+
+type lineCountLH struct {
+	testTagger
+	mtx sync.Mutex
+	n   map[string]int
+}
+
+func (h *lineCountLH) HandleLog(b []byte, ts time.Time, fname string) error {
+	h.mtx.Lock()
+	h.n[string(b)]++
+	h.mtx.Unlock()
+	return nil
+}
+
+func (h *lineCountLH) get(s string) int { h.mtx.Lock(); defer h.mtx.Unlock(); return h.n[s] }
+
+// A file renamed into another filter over a followed file must keep its own offset.
+func TestRenameFollowerOverFollowedFileKeepsState(t *testing.T) {
+	skipOnWindows(t)
+	dir := t.TempDir()
+	sub := filepath.Join(dir, `sub`)
+	if err := os.Mkdir(sub, 0750); err != nil {
+		t.Fatal(err)
+	}
+	fm, _, _ := newStateTestManager(t)
+	lh := &lineCountLH{n: map[string]int{}}
+	for _, loc := range []string{dir, sub} {
+		if err := fm.AddFilter(stateTestBase, loc, []string{`*.log`}, lh, FollowerEngineConfig{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := filepath.Join(dir, `f.log`)
+	dst := filepath.Join(sub, `g.log`)
+	appendFile(t, src, "a\nb\n")
+	appendFile(t, dst, "old\n")
+	for _, p := range []string{src, dst} {
+		if ok, err := fm.NewFollower(p); err != nil || !ok {
+			t.Fatal("failed to follow", ok, err)
+		}
+		waitForState(t, fm, FileName{BaseName: stateTestBase, FilePath: p}, fileSize(t, p))
+	}
+	if err := os.Rename(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.RenameFollower(src); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, dst, "c\n")
+	waitForState(t, fm, FileName{BaseName: stateTestBase, FilePath: dst}, fileSize(t, dst))
+	if n := lh.get(`a`); n != 1 {
+		t.Fatalf("line a handled %d times, want 1", n)
+	}
+}

@@ -467,9 +467,11 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 			if err := flw.Close(); err != nil {
 				return err
 			}
-			//a different file now sits at this path, so the old file's
-			//offset does not apply to it; start the new one from the beginning
-			fcfg.State = new(int64)
+			//a different file now sits at this path; the old file's offset
+			//doesn't apply, but a state carried in by a rename does
+			if fcfg.State == flw.state {
+				fcfg.State = new(int64)
+			}
 		} else {
 			//already watching this file, don't re-add
 			return nil
