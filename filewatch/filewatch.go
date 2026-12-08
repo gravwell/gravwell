@@ -586,10 +586,10 @@ func (wm *WatchManager) getWatchedFileList() (wfs []watchedFile, err error) {
 		}
 		wfs = append(wfs, tmp...)
 	}
-	//now sort by last modified date as a minor optimization
+	//now sort by last modified date, oldest first
 	if len(wfs) > 0 {
 		sort.SliceStable(wfs, func(i, j int) bool {
-			return wfs[i].modTime.Before(wfs[i].modTime)
+			return wfs[i].modTime.Before(wfs[j].modTime)
 		})
 	}
 	return

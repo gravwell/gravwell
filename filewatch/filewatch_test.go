@@ -919,3 +919,66 @@ func (h *safeTrackingLH) Len() int {
 	defer h.Unlock()
 	return len(h.mp)
 }
+
+func TestStartupKeepsNewestFiles(t *testing.T) {
+	const total, maxWatched = 12, 4
+	lh := newSafeTrackingLH()
+	base := time.Now().Add(-time.Hour)
+	var expected []string
+	fireWatcher(func(workingDir string, w *WatchManager) error {
+		w.SetMaxFilesWatched(maxWatched)
+		return w.Add(WatchConfig{
+			ConfigName: bName,
+			BaseDir:    workingDir,
+			FileFilter: `paco*`,
+			Hnd:        lh,
+		})
+	}, func(workingDir string) error {
+		// name order is the reverse of mtime order, so directory order can't pass by accident
+		for i := 0; i < total; i++ {
+			p := filepath.Join(workingDir, fmt.Sprintf("paco%02d", i))
+			if err := os.WriteFile(p, []byte("test\n"), 0644); err != nil {
+				return err
+			}
+			mt := base.Add(-time.Duration(i) * time.Minute)
+			if err := os.Chtimes(p, mt, mt); err != nil {
+				return err
+			}
+			if i < maxWatched {
+				expected = append(expected, p)
+			}
+		}
+		return nil
+	}, nil, func(wm *WatchManager) error {
+		wm.mtx.Lock()
+		lst, err := wm.getWatchedFileList()
+		wm.mtx.Unlock()
+		if err != nil {
+			return err
+		}
+		if len(lst) != total {
+			return fmt.Errorf("got %d files, expected %d", len(lst), total)
+		}
+		for i := 1; i < len(lst); i++ {
+			if lst[i].modTime.Before(lst[i-1].modTime) {
+				return fmt.Errorf("file list not oldest first: %s before %s", lst[i-1].pth, lst[i].pth)
+			}
+		}
+
+		wm.fman.mtx.Lock()
+		followed := map[string]bool{}
+		for _, fl := range wm.fman.followers {
+			followed[fl.FilePath] = true
+		}
+		wm.fman.mtx.Unlock()
+		if len(followed) != maxWatched {
+			return fmt.Errorf("following %d files, expected %d", len(followed), maxWatched)
+		}
+		for _, p := range expected {
+			if !followed[p] {
+				return fmt.Errorf("newest file %s is not followed", p)
+			}
+		}
+		return nil
+	}, t)
+}

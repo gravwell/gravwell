@@ -758,7 +758,7 @@ func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
 	if len(lst) > f.maxFilesWatched {
-		lst = lst[0:f.maxFilesWatched]
+		lst = lst[len(lst)-f.maxFilesWatched:] // list is oldest first, keep the newest
 	}
 	for _, wf := range lst {
 		var err error
