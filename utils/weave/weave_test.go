@@ -2477,3 +2477,22 @@ func TestJSONParentChildColumns(t *testing.T) {
 		t.Errorf("alias: want %s, got %s (err: %v)", want, got, err)
 	}
 }
+
+// non-struct data must not panic the caller
+func TestNonStructData(t *testing.T) {
+	cols := []string{"A"}
+	if got := ToTable([]int{1}, cols, TableOptions{}); got != "" {
+		t.Errorf("table: want empty, got %q", got)
+	}
+	if got := ToCSV([]any{nil}, cols, CSVOptions{}); got != "A" {
+		t.Errorf("csv: want header only, got %q", got)
+	}
+	for _, f := range []func() (string, error){
+		func() (string, error) { return ToJSON([]int{1}, cols, JSONOptions{}) },
+		func() (string, error) { return ToJSON([]any{nil}, cols, JSONOptions{}) },
+	} {
+		if got, err := f(); err == nil || got != "[]" {
+			t.Errorf("json: want [] and an error, got %q (err: %v)", got, err)
+		}
+	}
+}

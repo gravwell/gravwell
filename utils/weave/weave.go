@@ -220,7 +220,7 @@ func GoFormatStructs(sts []any, exportedOnly bool, dotReplacement rune, pkg stri
 //
 // ! Returns the empty string if columns is empty.
 //
-// ! Returns just the header if no valid data are given.
+// ! Returns just the header if no data are given or they are not structs.
 func ToCSV[Any any](st []Any, columns []string, options CSVOptions) string {
 	// DESIGN:
 	// We have a list of column, ordered.
@@ -258,15 +258,10 @@ func ToCSV[Any any](st []Any, columns []string, options CSVOptions) string {
 	if len(st) < 1 { // job's done
 		return hdr
 	}
-	t := reflect.TypeOf(st[0])
-	if t != nil && t.Kind() == reflect.Pointer { // deref
-		t = t.Elem()
-	}
-	if t == nil || t.Kind() != reflect.Struct { // job's done
+	columnMap, err := buildColumnMap(st[0], columns)
+	if err != nil {
 		return hdr
 	}
-
-	columnMap := buildColumnMap(st[0], columns)
 	opts := json.JoinOptions(DefaultEncodeOptions, options.EncodingOptions)
 
 	var csv strings.Builder // stores the actual data
@@ -369,16 +364,19 @@ func csvValueString(v reflect.Value, opts json.Options) string {
 
 // ToTable when given an array of an arbitrary struct and the list of *fully-qualified* fields,
 // outputs a table containing the data in the array of the struct.
-// If no columns are specified or st is nil, returns the empty string.
-// If ToTable encounters a nil pointer while traversing the data, it will populate the cell (and the cells of all child fields) empty.
+// If ToTable encounters a nil pointer while traversing the data,
+// it leaves the cell (and the cells of all child fields) empty.
 //
-// ! Returns the empty string if data or columns are empty.
+// ! Returns the empty string if data or columns are empty, or the data are not structs.
 func ToTable[Any any](st []Any, columns []string, options TableOptions) string {
 	if len(st) < 1 || len(columns) < 1 { // superfluous request
 		return ""
 	}
 
-	columnMap := buildColumnMap(st[0], columns)
+	columnMap, err := buildColumnMap(st[0], columns)
+	if err != nil { // not a struct
+		return ""
+	}
 
 	var rows = make([][]string, len(st))
 
@@ -454,13 +452,17 @@ type gComplex[t float32 | float64] struct {
 // Each column (or its alias) is nested by its dots, so a.b and a.c share the object "a".
 // If both a column and one of its parents (ex: a and a.b) are given, the later one wins.
 //
-// If no valid data is given, prints "[]".
+// If no data or columns are given, prints "[]".
+// If the data are not structs (or pointers to them), returns "[]" and an error.
 func ToJSON[Any any](st []Any, columns []string, options JSONOptions) (string, error) {
 	if len(st) < 1 || len(columns) < 1 { // superfluous request
 		return "[]", nil
 	}
 
-	columnMap := buildColumnMap(st[0], columns)
+	columnMap, err := buildColumnMap(st[0], columns)
+	if err != nil {
+		return "[]", err
+	}
 	opts := json.JoinOptions(DefaultEncodeOptions, options.EncodingOptions)
 
 	rows := make([]map[string]any, len(st))
@@ -708,7 +710,8 @@ var opaqueValueType = reflect.TypeFor[OpaqueValue]()
 // Given a struct and the desired fields (columns), maps the full, qualified
 // field names to their complete index chain. If a field is not found in the
 // struct, its value is set to nil in the map.
-func buildColumnMap(st any, columns []string) (columnMap map[string][]int) {
+// Errors if st is not a struct or pointer to one.
+func buildColumnMap(st any, columns []string) (columnMap map[string][]int, err error) {
 	// deconstruct the first struct to validate requested columns
 	// coordinate columns
 	columnMap = make(map[string][]int, len(columns)) // column name -> recursive field indices
@@ -717,7 +720,7 @@ func buildColumnMap(st any, columns []string) (columnMap map[string][]int) {
 		// if a name is not found, nil it so it can be skipped later
 		_, fo, index, err := FindQualifiedField[any](columns[i], st)
 		if err != nil {
-			panic(err)
+			return nil, err
 		}
 		if !fo {
 			columnMap[columns[i]] = nil
