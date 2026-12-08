@@ -206,6 +206,7 @@ func TestNonInteractive(t *testing.T) {
 		{"delete unknown item", []string{"bad"}, 0, "", "unknown item (bad) in the collection"},
 		{"multiple unknown items", []string{"bad", "bad2"}, 0, "", "failed to delete widget (ID bad): unknown item (bad) in the collection\nfailed to delete widget (ID bad2): unknown item (bad2) in the collection\nError: all operations failed all operations failed"},
 		{"one good one bad", []string{"alpha", "bad"}, 0, fmt.Sprintf(scaffolddelete.DeleteSuccessTextF, "widget", "alpha"), "unknown item (bad)"},
+		{"one bad one good", []string{"bad", "beta"}, 0, fmt.Sprintf(scaffolddelete.DeleteSuccessTextF, "widget", "beta"), "some operations failed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -224,11 +225,11 @@ func TestNonInteractive(t *testing.T) {
 			err := pair.Action.Execute()
 			stdout, stderr := strings.TrimSpace(sbOut.String()), strings.TrimSpace(sbErr.String())
 			if tt.wantErr != "" {
-				errStr := stderr
-				if err != nil {
-					errStr = errStr + " " + err.Error()
-				}
-				assert.Contains(t, errStr, tt.wantErr)
+				// any failed deletion must fail the command, even if others succeeded
+				require.Error(t, err)
+				assert.Contains(t, stderr+" "+err.Error(), tt.wantErr)
+				// successful deletions are still reported
+				assert.Equal(t, tt.wantOut, stdout)
 				return
 			}
 			assert.Equal(t, tt.wantCustomFlagValue, gotCustom)
@@ -327,6 +328,14 @@ func TestInteractiveCycle(t *testing.T) {
 		assert.Nil(t, err)
 		assert.True(t, pair.Model.Done())
 		assert.NotNil(t, cmd)
+	})
+
+	t.Run("partial failure via bare args prints summary", func(t *testing.T) {
+		pair := scaffolddelete.NewDeleteAction("widget", genDelFunc(nil), collectItems, scaffolddelete.Options{AddtlFlags: afsCustom})
+		_, cmd, err := pair.Model.SetArgs(nil, []string{"alpha", "bad"}, 50, 20)
+		require.NoError(t, err)
+		require.NotNil(t, cmd)
+		assert.Contains(t, testsupport.ExtractPrintLineMessageString(t, cmd, true, 2), "some operations failed")
 	})
 
 	t.Run("bad flags returns invalid", func(t *testing.T) {
