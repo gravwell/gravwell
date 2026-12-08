@@ -330,6 +330,14 @@ func TestInteractiveCycle(t *testing.T) {
 		assert.NotNil(t, cmd)
 	})
 
+	t.Run("partial failure via bare args prints summary", func(t *testing.T) {
+		pair := scaffolddelete.NewDeleteAction("widget", genDelFunc(nil), collectItems, scaffolddelete.Options{AddtlFlags: afsCustom})
+		_, cmd, err := pair.Model.SetArgs(nil, []string{"alpha", "bad"}, 50, 20)
+		require.NoError(t, err)
+		require.NotNil(t, cmd)
+		assert.Contains(t, testsupport.ExtractPrintLineMessageString(t, cmd, true, 2), "some operations failed")
+	})
+
 	t.Run("bad flags returns invalid", func(t *testing.T) {
 		pair := scaffolddelete.NewDeleteAction("widget", genDelFunc(nil), collectItems, scaffolddelete.Options{AddtlFlags: afsCustom})
 		inv, _, err := pair.Model.SetArgs(nil, []string{"--nonexistent"}, 50, 20)

@@ -98,11 +98,11 @@ func NewDeleteAction[I scaffold.Id_t](singular string, del DeleteFunc[I], fch Fe
 			var failed uint
 			results := attemptDeletions(singular, IDs, dryrun, del, c.Flags())
 			for _, res := range results {
-				if res.err != nil {
-					fmt.Fprintln(c.ErrOrStderr(), res.err.Error())
+				if !res.Success {
+					fmt.Fprintln(c.ErrOrStderr(), res.Output)
 					failed++
 				} else {
-					fmt.Fprintln(c.OutOrStdout(), res.success)
+					fmt.Fprintln(c.OutOrStdout(), res.Output)
 				}
 			}
 			// any failure is a failure, so scripts don't mistake a partial delete for a full one
@@ -149,47 +149,22 @@ func getFlags[I scaffold.Id_t](fs *pflag.FlagSet) (ids []I, dryrun bool, _ error
 	return
 }
 
-// attemptDeletion is the actual deletion actor, used to keep the behavior of each entry point uniform.
-func attemptDeletions[I scaffold.Id_t](singular string, IDs []I, dryrun bool, del DeleteFunc[I], fs *pflag.FlagSet) (results []struct {
-	success string
-	err     error
-}) {
-	results = make([]struct {
-		success string
-		err     error
-	}, len(IDs))
+// attemptDeletions is the actual deletion actor, used to keep the behavior of each entry point uniform.
+func attemptDeletions[I scaffold.Id_t](singular string, IDs []I, dryrun bool, del DeleteFunc[I], fs *pflag.FlagSet) []scaffold.Result {
+	results := make([]scaffold.Result, len(IDs))
 	for i, ID := range IDs {
 		if err := del(dryrun, ID, fs); err != nil {
 			if phrases.IsNotFoundErr(err) {
-				results[i] = struct {
-					success string
-					err     error
-				}{"", phrases.ErrUnknownIdentifier(ID, singular)}
+				results[i] = scaffold.Result{Output: phrases.ErrUnknownIdentifier(ID, singular).Error()}
 			} else {
-				results[i] = struct {
-					success string
-					err     error
-				}{
-					"", fmt.Errorf("failed to delete %v (ID %v): %v", singular, ID, err),
-				}
+				results[i] = scaffold.Result{Output: fmt.Sprintf("failed to delete %v (ID %v): %v", singular, ID, err)}
 			}
 			continue
 		}
-		// success
 		if dryrun {
-			results[i] = struct {
-				success string
-				err     error
-			}{
-				fmt.Sprintf(DryrunSuccessTextF, singular, ID), nil,
-			}
+			results[i] = scaffold.Result{Output: fmt.Sprintf(DryrunSuccessTextF, singular, ID), Success: true}
 		} else {
-			results[i] = struct {
-				success string
-				err     error
-			}{
-				fmt.Sprintf(DeleteSuccessTextF, singular, ID), nil,
-			}
+			results[i] = scaffold.Result{Output: fmt.Sprintf(DeleteSuccessTextF, singular, ID), Success: true}
 		}
 	}
 	return results
@@ -245,21 +220,8 @@ func (d *deleteModel[I]) SetArgs(_ *pflag.FlagSet, tokens []string, width, heigh
 	if len(IDs) > 0 {
 		// Pre-select items by flag and skip directly to result
 		d.mode = modeDone
-		var atLeastOneSuccess bool
 		results := attemptDeletions(d.itemSingular, IDs, d.dryrun, d.del, &d.flagset)
-		cmds := make([]tea.Cmd, len(results))
-		for i, res := range results {
-			if res.err != nil {
-				cmds[i] = tea.Println(res.err.Error())
-			} else {
-				cmds[i] = tea.Println(res.success)
-				atLeastOneSuccess = true
-			}
-		}
-		if !atLeastOneSuccess {
-			cmds = append(cmds, tea.Println("all operations failed"))
-		}
-		return "", tea.Sequence(cmds...), nil
+		return "", scaffold.TeaPrintlnResults(results), nil
 	}
 
 	// fetch deleteable items
@@ -337,21 +299,8 @@ func (d *deleteModel[I]) Update(msg tea.Msg) tea.Cmd {
 			for i, sel := range selected {
 				IDs[i] = sel.ID()
 			}
-			var atLeastOneSuccess bool
 			results := attemptDeletions(d.itemSingular, IDs, d.dryrun, d.del, &d.flagset)
-			cmds := make([]tea.Cmd, len(results))
-			for i, res := range results {
-				if res.err != nil {
-					cmds[i] = tea.Println(res.err.Error())
-				} else {
-					cmds[i] = tea.Println(res.success)
-					atLeastOneSuccess = true
-				}
-			}
-			if !atLeastOneSuccess {
-				cmds = append(cmds, tea.Println("all operations failed"))
-			}
-			return tea.Sequence(cmds...)
+			return scaffold.TeaPrintlnResults(results)
 		}
 		// choice 0 == return to list
 		_ = choice
