@@ -197,9 +197,9 @@ func TestMotherCycle(t *testing.T) {
 				"│  Export.YV.   │     Fast      │     Robot     │     Rogue     │\n" +
 				"│    YungCuz    │               │               │               │\n" +
 				"├───────────────┼───────────────┼───────────────┼───────────────┤\n" +
-				"│ yung cuz      │ plant         │ [1 2 3]       │ (0+3.14i)     │\n" +
+				"│ yung cuz      │ plant         │ [1,2,3]       │ (0+3.14i)     │\n" +
 				"├───────────────┼───────────────┼───────────────┼───────────────┤\n" +
-				"│ yung cuz      │ plant2        │ [2 3 4]       │ (3.14-2.4i)   │\n" +
+				"│ yung cuz      │ plant2        │ [2,3,4]       │ (3.14-2.4i)   │\n" +
 				"└───────────────┴───────────────┴───────────────┴───────────────┘",
 		},
 		{"as JSON with excluded defaults and pretty defined",
@@ -537,8 +537,8 @@ func TestAutoAliasPrefix(t *testing.T) {
 						"ItemID":         iStr, // aliased from CommonFields.ID
 						"Name":           "Name_" + iStr,
 						"Flow":           "Flow_" + iStr,
-						"CreatedAt":      "1970-01-01 00:00:05 +0000 UTC",
-						"Readers.GIDs":   "[1 100]",
+						"CreatedAt":      "1970-01-01T00:00:05Z", // RFC3339, via MarshalText
+						"Readers.GIDs":   "[1,100]",              // slices are JSON-encoded
 						"Readers.Global": "true",
 					} {
 						idx := slices.Index(header, col)
