@@ -382,3 +382,127 @@ func TestRenameWhileFollowing(t *testing.T) {
 		t.Fatalf("handled %d lines, want %d", n, lines+1)
 	}
 }
+
+// Two filters with different base names that match the same file must each
+// catch up into their own handler and advance their own state.
+func TestCatchupFileMultipleFilters(t *testing.T) {
+	dir := t.TempDir()
+	fm, _, lhA := newStateTestManager(t)
+	lhB := newPathRecordingLH()
+	if err := fm.AddFilter(`A`, dir, []string{`*.log`}, lhA, FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.AddFilter(`B`, dir, []string{`*.log`}, lhB, FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, `c.log`)
+	appendFile(t, p, "one\ntwo\nthree\n")
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quit, err := fm.CatchupFile(watchedFile{pth: p, size: fi.Size(), modTime: fi.ModTime()}, nil); err != nil || quit {
+		t.Fatal("catchup failed", quit, err)
+	}
+	for _, tc := range []struct {
+		bname string
+		lh    *pathRecordingLH
+	}{{`A`, lhA}, {`B`, lhB}} {
+		if n := tc.lh.count(); n != 3 {
+			t.Errorf("filter %s handled %d lines, want 3", tc.bname, n)
+		}
+		key := FileName{BaseName: tc.bname, FilePath: p}
+		if off, tracked, _ := trackedState(fm, key); !tracked || off != fi.Size() {
+			t.Errorf("filter %s state %d (tracked %v), want %d", tc.bname, off, tracked, fi.Size())
+		}
+	}
+}
+
+// Renaming a file followed by two filters with different base names must
+// re-key both followers, not only the first.
+func TestRenameFollowerMultipleFilters(t *testing.T) {
+	dir := t.TempDir()
+	fm, stateFile, lhA := newStateTestManager(t)
+	lhB := newPathRecordingLH()
+	if err := fm.AddFilter(`A`, dir, []string{`*.log`}, lhA, FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.AddFilter(`B`, dir, []string{`*.log`}, lhB, FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	oldp := filepath.Join(dir, `x.log`)
+	newp := filepath.Join(dir, `y.log`)
+	appendFile(t, oldp, "first\n")
+	if ok, err := fm.NewFollower(oldp); err != nil || !ok {
+		t.Fatal("failed to follow", ok, err)
+	}
+	for _, b := range []string{`A`, `B`} {
+		waitForState(t, fm, FileName{BaseName: b, FilePath: oldp}, fileSize(t, oldp))
+	}
+
+	if err := os.Rename(oldp, newp); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.RenameFollower(oldp); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []string{`A`, `B`} {
+		if _, tracked, _ := trackedState(fm, FileName{BaseName: b, FilePath: oldp}); tracked {
+			t.Errorf("filter %s still tracks the old path", b)
+		}
+	}
+
+	appendFile(t, newp, "second\n")
+	sz := fileSize(t, newp)
+	for _, tc := range []struct {
+		bname string
+		lh    *pathRecordingLH
+	}{{`A`, lhA}, {`B`, lhB}} {
+		key := FileName{BaseName: tc.bname, FilePath: newp}
+		waitForState(t, fm, key, sz)
+		if got, _ := tc.lh.pathFor(`second`); got != newp {
+			t.Errorf("filter %s reported line under %q, want %q", tc.bname, got, newp)
+		}
+		if v, ok := flushedState(t, fm, stateFile, key); !ok || v != sz {
+			t.Errorf("filter %s state file has %d (present %v), want %d", tc.bname, v, ok, sz)
+		}
+	}
+}
+
+// A file replaced at the same path and picked up by LoadFile (which keeps
+// existing state) must be read from the start, not from the old file's offset.
+func TestLoadFileReplacedFileStartsAtZero(t *testing.T) {
+	skipOnWindows(t)
+	dir := t.TempDir()
+	fm, stateFile, lh := newStateTestManager(t)
+	if err := fm.AddFilter(stateTestBase, dir, []string{`*.log`}, lh, FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, `app.log`)
+	key := FileName{BaseName: stateTestBase, FilePath: p}
+	appendFile(t, p, "a long first line\nand another one\n")
+	if ok, err := fm.LoadFile(p); err != nil || !ok {
+		t.Fatal("failed to follow", ok, err)
+	}
+	waitForState(t, fm, key, fileSize(t, p))
+
+	// the replacement is shorter than the old offset
+	tmp := filepath.Join(dir, `app.tmp`)
+	appendFile(t, tmp, "a\nb\nc\n")
+	if err := os.Rename(tmp, p); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := fm.LoadFile(p); err != nil || !ok {
+		t.Fatal("failed to follow replacement", ok, err)
+	}
+	sz := fileSize(t, p)
+	waitForState(t, fm, key, sz)
+	for _, ln := range []string{`a`, `b`, `c`} {
+		if _, ok := lh.pathFor(ln); !ok {
+			t.Errorf("line %q of the replacement was not handled", ln)
+		}
+	}
+	if v, ok := flushedState(t, fm, stateFile, key); !ok || v != sz {
+		t.Fatalf("state file has %d (present %v), want %d", v, ok, sz)
+	}
+}
