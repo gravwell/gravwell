@@ -1184,7 +1184,7 @@ func TestToJSON(t *testing.T) {
 	// encoding/json do not use the same sorting method.
 	//
 	// encoding/json sorts by struct order
-	// ToJSON (via gabs) sorts alphabetically
+	// ToJSON sorts keys alphabetically
 	t.Run("r30 deep ints", func(t *testing.T) {
 		const iterations = 30
 		type d3 struct {
@@ -1252,7 +1252,7 @@ func TestToJSON(t *testing.T) {
 	// encoding/json do not use the same sorting method.
 	//
 	// encoding/json sorts by struct order
-	// ToJSON (via gabs) sorts alphabetically
+	// ToJSON sorts keys alphabetically
 	t.Run("depth 1 embedding", func(t *testing.T) {
 		type d1 struct {
 			C1 int
@@ -1364,7 +1364,7 @@ func TestToJSON(t *testing.T) {
 	// encoding/json do not use the same sorting method.
 	//
 	// encoding/json sorts by struct order
-	// ToJSON (via gabs) sorts alphabetically
+	// ToJSON sorts keys alphabetically
 	t.Run("r30 deep ints with aliases", func(t *testing.T) {
 		const iterations = 30
 		type d3 struct {
@@ -2452,5 +2452,28 @@ func TestEncodingOptions(t *testing.T) {
 	}
 	if got, want := ToCSV(data, []string{"L", "D"}, CSVOptions{EncodingOptions: opt}), "L,D\nnull,[1000000000]"; got != want {
 		t.Errorf("csv: want %q, got %q", want, got)
+	}
+}
+
+// a column and its parent: the later one in columns wins, rather than erroring or dropping data
+func TestJSONParentChildColumns(t *testing.T) {
+	type in struct{ B int }
+	type s struct{ A in }
+	data := []s{{A: in{B: 1}}}
+	for _, tc := range []struct {
+		cols []string
+		want string
+	}{
+		{[]string{"A", "A.B"}, `[{"A":{"B":1}}]`},
+		{[]string{"A.B", "A"}, `[{"A":{"B":1}}]`},
+	} {
+		if got, err := ToJSON(data, tc.cols, JSONOptions{}); err != nil || got != tc.want {
+			t.Errorf("%v: want %s, got %s (err: %v)", tc.cols, tc.want, got, err)
+		}
+	}
+	// an alias containing dots nests
+	got, err := ToJSON(data, []string{"A.B"}, JSONOptions{Aliases: map[string]string{"A.B": "x.y.z"}})
+	if want := `[{"x":{"y":{"z":1}}}]`; err != nil || got != want {
+		t.Errorf("alias: want %s, got %s (err: %v)", want, got, err)
 	}
 }

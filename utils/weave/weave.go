@@ -26,7 +26,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Jeffail/gabs/v2"
 	"github.com/charmbracelet/lipgloss/table"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -449,29 +448,26 @@ type gComplex[t float32 | float64] struct {
 }
 
 // ToJSON transforms an array of instances of an arbitrary struct into a JSON array containing the data in the array.
-// Output is sorted alphabetically.
+// Keys are sorted alphabetically.
 //
 // Columns is a list of *fully-dot-qualified* fields (ex: a.b.c, z.d, z.e) to include.
+// Each column (or its alias) is nested by its dots, so a.b and a.c share the object "a".
+// If both a column and one of its parents (ex: a and a.b) are given, the later one wins.
 //
 // If no valid data is given, prints "[]".
-//
-// NOTE(rlandau): specifying both a parent and a child in the list of columns is considered undefined.
-// It may work. It may omit data. It may error.
 func ToJSON[Any any](st []Any, columns []string, options JSONOptions) (string, error) {
-	if columns == nil || st == nil || len(st) < 1 || len(columns) < 1 { // superfluous request
+	if len(st) < 1 || len(columns) < 1 { // superfluous request
 		return "[]", nil
 	}
 
 	columnMap := buildColumnMap(st[0], columns)
 	opts := json.JoinOptions(DefaultEncodeOptions, options.EncodingOptions)
 
-	var sb strings.Builder
-	sb.WriteRune('[') // open JSON array
-	for _, s := range st {
-		g := gabs.New()
+	rows := make([]map[string]any, len(st))
+	for i, s := range st {
+		rows[i] = map[string]any{}
 		structVO := reflect.ValueOf(s) // fieldByIndexNoPanic handles a (nil) pointer row
 		for _, col := range columns {
-			// get value associated to this column
 			fIndex := columnMap[col]
 			if fIndex == nil {
 				continue
@@ -481,20 +477,25 @@ func ToJSON[Any any](st []Any, columns []string, options JSONOptions) (string, e
 			if alias, found := options.Aliases[col]; found {
 				key = alias
 			}
-
-			// a nil anywhere on the path stops the walk there
-			data := fieldByIndexNoPanic(structVO, fIndex)
-			// jsonValue makes it a real JSON null, not "nil" or "" or "null"
-			if _, err := g.SetP(jsonValue(data, opts), key); err != nil {
-				return "", err
-			}
+			// a nil anywhere on the path stops the walk there, and jsonValue makes it a JSON null
+			setPath(rows[i], strings.Split(key, "."), jsonValue(fieldByIndexNoPanic(structVO, fIndex), opts))
 		}
-		sb.WriteString(g.String())
-		sb.WriteRune(',') // new entry
 	}
-	toRet := strings.TrimSuffix(sb.String(), ",") // chomp final comma
+	b, err := json.Marshal(rows, opts)
+	return string(b), err
+}
 
-	return toRet + "]", nil // close JSON array
+// setPath sets m[path[0]][path[1]]...[path[n]] = v, creating nested objects as needed.
+func setPath(m map[string]any, path []string, v any) {
+	for _, p := range path[:len(path)-1] {
+		next, ok := m[p].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			m[p] = next
+		}
+		m = next
+	}
+	m[path[len(path)-1]] = v
 }
 
 // jsonValue coerces the given data into its JSON type so type mapping are more consistent.
