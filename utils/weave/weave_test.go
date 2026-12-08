@@ -1852,8 +1852,8 @@ func TestFindQualifiedField(t *testing.T) {
 
 	t.Run("nil struct", func(t *testing.T) {
 		field, found, index, err := FindQualifiedField[lvl1]("a", nil)
-		want := errors.New(ErrStructIsNil)
-		if errors.Is(err, want) {
+		want := ErrStructIsNil
+		if !errors.Is(err, want) {
 			t.Errorf("Expected '%v', got '%v'", want, err)
 		}
 		if found != false {
@@ -1869,8 +1869,8 @@ func TestFindQualifiedField(t *testing.T) {
 
 	t.Run("not a struct", func(t *testing.T) {
 		field, found, index, err := FindQualifiedField[map[string]string]("a", map[string]string{})
-		want := errors.New(ErrNotAStruct)
-		if errors.Is(err, want) {
+		want := ErrNotAStruct
+		if !errors.Is(err, want) {
 			t.Errorf("Expected '%v', got '%v'", want, err)
 		}
 		if found != false {
@@ -1903,14 +1903,14 @@ func structFieldsEqual(x reflect.StructField, y reflect.StructField) bool {
 func TestStructFieldsErrors(t *testing.T) {
 	t.Run("struct is nil", func(t *testing.T) {
 		c, err := StructFields(nil, true)
-		if err.Error() != ErrStructIsNil || c != nil {
+		if !errors.Is(err, ErrStructIsNil) || c != nil {
 			t.Errorf("Error value mismatch: err: %v c: %v", err, c)
 		}
 	})
 	t.Run("not a struct", func(t *testing.T) {
 		m := make(map[string]int)
 		c, err := StructFields(m, true)
-		if err.Error() != ErrNotAStruct || c != nil {
+		if !errors.Is(err, ErrNotAStruct) || c != nil {
 			t.Errorf("Error value mismatch: err: %v c: %v", err, c)
 		}
 	})
@@ -2489,7 +2489,7 @@ func TestNonStructData(t *testing.T) {
 		func() (string, error) { return ToJSON([]int{1}, cols, JSONOptions{}) },
 		func() (string, error) { return ToJSON([]any{nil}, cols, JSONOptions{}) },
 	} {
-		if got, err := f(); err == nil || got != "[]" {
+		if got, err := f(); err == nil || got != "[]" || (!errors.Is(err, ErrNotAStruct) && !errors.Is(err, ErrStructIsNil)) {
 			t.Errorf("json: want [] and an error, got %q (err: %v)", got, err)
 		}
 	}

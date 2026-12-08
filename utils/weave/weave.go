@@ -32,9 +32,10 @@ import (
 
 //#region errors
 
-const (
-	ErrNotAStruct  string = "given value is not a struct or pointer to a struct"
-	ErrStructIsNil string = "given value is nil"
+// Errors returned by weave; compare with errors.Is.
+var (
+	ErrNotAStruct  = errors.New("given value is not a struct or pointer to a struct")
+	ErrStructIsNil = errors.New("given value is nil")
 )
 
 //#endregion
@@ -86,7 +87,7 @@ func StringMapStruct(sts []any, exportedOnly bool, dotReplacement rune, includeS
 	for _, st := range sts {
 		{ // duplicate check
 			if st == nil {
-				return "", errors.New(ErrStructIsNil)
+				return "", ErrStructIsNil
 			}
 			to := reflect.TypeOf(st)
 			if to.Kind() == reflect.Pointer { // deference for consistency
@@ -533,14 +534,14 @@ func FindQualifiedField[Any any](qualCol string, st any) (field reflect.StructFi
 		return reflect.StructField{}, false, nil, nil
 	}
 	if st == nil {
-		return reflect.StructField{}, false, nil, errors.New(ErrStructIsNil)
+		return reflect.StructField{}, false, nil, ErrStructIsNil
 	}
 	t := reflect.TypeOf(st)
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Kind() != reflect.Struct {
-		return reflect.StructField{}, false, nil, errors.New(ErrNotAStruct)
+		return reflect.StructField{}, false, nil, ErrNotAStruct
 	}
 
 	index = make([]int, 0)
@@ -570,14 +571,14 @@ func FindQualifiedField[Any any](qualCol string, st any) (field reflect.StructFi
 // These qualified names are the expected format for the output modules in this package.
 func StructFields(st any, exportedOnly bool) (columns []string, err error) {
 	if st == nil {
-		return nil, errors.New(ErrStructIsNil)
+		return nil, ErrStructIsNil
 	}
 	to := reflect.TypeOf(st)
 	if to.Kind() == reflect.Pointer { // dereference
 		to = to.Elem()
 	}
 	if to.Kind() != reflect.Struct { // prerequisite
-		return nil, errors.New(ErrNotAStruct)
+		return nil, ErrNotAStruct
 	}
 	numFields := to.NumField()
 	columns = []string{}
