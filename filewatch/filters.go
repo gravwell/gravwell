@@ -425,9 +425,16 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 					BaseName: v.bname,
 					FilePath: p,
 				}
+				//the file may have been renamed over one we were already following
+				replaced := f.followers[nid]
 				flw.setFileName(nid)
 				f.states[nid] = st
 				f.followers[nid] = flw
+				if replaced != nil && replaced != flw {
+					if err := replaced.Close(); err != nil {
+						return err
+					}
+				}
 				//return nil
 			}
 		}

@@ -559,3 +559,43 @@ func TestRenameFollowerOverFollowedFileKeepsState(t *testing.T) {
 		t.Fatalf("line a handled %d times, want 1", n)
 	}
 }
+
+// A file renamed over a followed file in the same directory must close the
+// replaced file's follower instead of dropping it from the map while it runs.
+func TestRenameFollowerOverFollowedFileClosesReplaced(t *testing.T) {
+	skipOnWindows(t)
+	dir := t.TempDir()
+	fm, _, lh := newStateTestManager(t)
+	if err := fm.AddFilter(stateTestBase, dir, []string{`*.log`}, lh, FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, `a.log`)
+	dst := filepath.Join(dir, `b.log`)
+	appendFile(t, src, "a\n")
+	appendFile(t, dst, "b\n")
+	for _, p := range []string{src, dst} {
+		if ok, err := fm.NewFollower(p); err != nil || !ok {
+			t.Fatal("failed to follow", ok, err)
+		}
+		waitForState(t, fm, FileName{BaseName: stateTestBase, FilePath: p}, fileSize(t, p))
+	}
+	dstKey := FileName{BaseName: stateTestBase, FilePath: dst}
+	fm.mtx.Lock()
+	replaced := fm.followers[dstKey]
+	fm.mtx.Unlock()
+
+	if err := os.Rename(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.RenameFollower(src); err != nil {
+		t.Fatal(err)
+	}
+	if replaced.Running() {
+		t.Fatal("follower of the replaced file is still running")
+	}
+	if n := fm.Followed(); n != 1 {
+		t.Fatalf("following %d files, want 1", n)
+	}
+	appendFile(t, dst, "c\n")
+	waitForState(t, fm, dstKey, fileSize(t, dst))
+}
