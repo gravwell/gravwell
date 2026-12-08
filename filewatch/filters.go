@@ -757,8 +757,19 @@ func (f *FilterManager) LoadFile(fpath string) (bool, error) {
 func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	if len(lst) > f.maxFilesWatched {
-		lst = lst[len(lst)-f.maxFilesWatched:] // list is oldest first, keep the newest
+	var matched []watchedFile
+	for _, wf := range lst {
+		dir, name := filepath.Dir(wf.pth), filepath.Base(wf.pth)
+		for _, v := range f.filters {
+			if v.loc == dir && f.matchFile(v.mtchs, name) {
+				matched = append(matched, wf)
+				break
+			}
+		}
+	}
+	lst = matched
+	if n := max(f.maxFilesWatched, 0); len(lst) > n { // a negative cap would panic the slice
+		lst = lst[len(lst)-n:] // list is oldest first, keep the newest
 	}
 	for _, wf := range lst {
 		var err error

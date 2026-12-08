@@ -926,14 +926,7 @@ func TestStartupKeepsNewestFiles(t *testing.T) {
 	base := time.Now().Add(-time.Hour)
 	var expected []string
 	fireWatcher(func(workingDir string, w *WatchManager) error {
-		w.SetMaxFilesWatched(maxWatched)
-		return w.Add(WatchConfig{
-			ConfigName: bName,
-			BaseDir:    workingDir,
-			FileFilter: `paco*`,
-			Hnd:        lh,
-		})
-	}, func(workingDir string) error {
+		// create the files before Add, so only the startup scan sees them
 		// name order is the reverse of mtime order, so directory order can't pass by accident
 		for i := 0; i < total; i++ {
 			p := filepath.Join(workingDir, fmt.Sprintf("paco%02d", i))
@@ -948,16 +941,33 @@ func TestStartupKeepsNewestFiles(t *testing.T) {
 				expected = append(expected, p)
 			}
 		}
-		return nil
-	}, nil, func(wm *WatchManager) error {
+		// newer files that match no filter must not take the slots
+		for i := 0; i < maxWatched; i++ {
+			p := filepath.Join(workingDir, fmt.Sprintf("other%02d", i))
+			if err := os.WriteFile(p, []byte("test\n"), 0644); err != nil {
+				return err
+			}
+			mt := base.Add(time.Duration(i+1) * time.Minute)
+			if err := os.Chtimes(p, mt, mt); err != nil {
+				return err
+			}
+		}
+		w.SetMaxFilesWatched(maxWatched)
+		return w.Add(WatchConfig{
+			ConfigName: bName,
+			BaseDir:    workingDir,
+			FileFilter: `paco*`,
+			Hnd:        lh,
+		})
+	}, nil, nil, func(wm *WatchManager) error {
 		wm.mtx.Lock()
 		lst, err := wm.getWatchedFileList()
 		wm.mtx.Unlock()
 		if err != nil {
 			return err
 		}
-		if len(lst) != total {
-			return fmt.Errorf("got %d files, expected %d", len(lst), total)
+		if len(lst) != total+maxWatched {
+			return fmt.Errorf("got %d files, expected %d", len(lst), total+maxWatched)
 		}
 		for i := 1; i < len(lst); i++ {
 			if lst[i].modTime.Before(lst[i-1].modTime) {
@@ -981,4 +991,22 @@ func TestStartupKeepsNewestFiles(t *testing.T) {
 		}
 		return nil
 	}, t)
+}
+
+func TestStartupNegativeMaxFilesWatched(t *testing.T) {
+	lh := newSafeTrackingLH()
+	fireWatcher(func(workingDir string, w *WatchManager) error {
+		for i := 0; i < 3; i++ {
+			if err := os.WriteFile(filepath.Join(workingDir, fmt.Sprintf("paco%02d", i)), []byte("test\n"), 0644); err != nil {
+				return err
+			}
+		}
+		w.SetMaxFilesWatched(-1)
+		return w.Add(WatchConfig{
+			ConfigName: bName,
+			BaseDir:    workingDir,
+			FileFilter: `paco*`,
+			Hnd:        lh,
+		})
+	}, nil, nil, nil, t)
 }
