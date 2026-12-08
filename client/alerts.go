@@ -75,21 +75,6 @@ func (c *Client) ValidateAlertScheduledSearchDispatcher(ssearchID string, schema
 	return c.post[types.AlertDispatcherValidateRequest, types.AlertDispatcherValidateResponse](validateAlertDispatcherUrl(), &req)
 }
 
-// ValidateAlertFlowConsumer validates an existing flow against
-// a given alert, making sure it does not consume any fields not
-// provided by the schema.
-func (c *Client) ValidateAlertFlowConsumer(flowID string, alert types.Alert) (resp types.AlertConsumerValidateResponse, err error) {
-	// build the request
-	req := types.AlertConsumerValidateRequest{
-		Consumer: types.AlertConsumer{
-			Type: types.ALERTCONSUMERTYPE_FLOW,
-			ID:   flowID,
-		},
-		Alert: alert,
-	}
-	return c.post[types.AlertConsumerValidateRequest, types.AlertConsumerValidateResponse](validateAlertConsumerUrl(), &req)
-}
-
 // CleanupAlerts (admin-only) purges all deleted alerts for all users.
 func (c *Client) CleanupAlerts() error {
 	return c.delete(ALERTS_URL)
