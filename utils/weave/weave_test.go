@@ -11,6 +11,7 @@ package weave
 import (
 	"encoding/csv"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"go/format"
@@ -2380,6 +2381,7 @@ func TestGoFormatStruct(t *testing.T) {
 // unambiguously.
 func TestJSONTyping(t *testing.T) {
 	type inner struct{ N int }
+	type withDur struct{ D time.Duration }
 	type typed struct {
 		Admin   bool
 		When    time.Time
@@ -2391,6 +2393,9 @@ func TestJSONTyping(t *testing.T) {
 		Labels  []string
 		NoLabel []string
 		Meta    map[string]int
+		NoMeta  map[string]int
+		Dur     time.Duration
+		Nested  withDur // a field v2 has no default for must not degrade its whole struct
 	}
 	when := time.Date(2026, 12, 3, 17, 20, 35, 500000000, time.UTC)
 	id := uuid.MustParse("52985695-ae81-4e82-ba1d-bce54f96def7")
@@ -2402,8 +2407,11 @@ func TestJSONTyping(t *testing.T) {
 		Raw:    json.RawMessage(`{"k":[1,2]}`),
 		Labels: []string{"a b", "c"},
 		Meta:   map[string]int{"x": 1},
+		Dur:    1500 * time.Millisecond,
+		Nested: withDur{D: time.Second},
 	}}
-	cols := []string{"Admin", "When", "Nilptr", "NilSt.N", "ID", "IP", "Raw", "Labels", "NoLabel", "Meta"}
+	cols := []string{"Admin", "When", "Nilptr", "NilSt.N", "ID", "IP", "Raw", "Labels", "NoLabel", "Meta",
+		"NoMeta", "Dur", "Nested"}
 
 	t.Run("json", func(t *testing.T) {
 		out, err := ToJSON(data, cols, JSONOptions{})
@@ -2429,6 +2437,9 @@ func TestJSONTyping(t *testing.T) {
 			"Labels":  []any{"a b", "c"},
 			"NoLabel": []any{},
 			"Meta":    map[string]any{"x": float64(1)},
+			"NoMeta":  map[string]any{},
+			"Dur":     float64(1500000000), // nanoseconds, per jsoncompat.Opts
+			"Nested":  map[string]any{"D": float64(1000000000)},
 		}
 		if !reflect.DeepEqual(want, g) {
 			t.Errorf("wrong typing\n---got---\n%#v\n---want---\n%#v\n---raw---\n%s", g, want, out)
@@ -2444,7 +2455,7 @@ func TestJSONTyping(t *testing.T) {
 			t.Fatalf("expected a header and 1 row, got %d", len(recs))
 		}
 		want := []string{"false", "2026-12-03T17:20:35.5Z", "", "", id.String(), "10.0.0.1",
-			`{"k":[1,2]}`, `["a b","c"]`, "[]", `{"x":1}`}
+			`{"k":[1,2]}`, `["a b","c"]`, "[]", `{"x":1}`, "{}", "1.5s", "{1s}"}
 		if !reflect.DeepEqual(want, recs[1]) {
 			t.Errorf("wrong cells\n---got---\n%q\n---want---\n%q", recs[1], want)
 		}
@@ -2494,5 +2505,23 @@ func TestCSVTrailingEmptyRows(t *testing.T) {
 		if len(cols) == 2 && recs[1][1] != "x " {
 			t.Errorf("trailing whitespace lost: %q", recs[1][1])
 		}
+	}
+}
+
+// EncodingOptions layer on top of DefaultEncodeOptions rather than replacing them
+func TestEncodingOptions(t *testing.T) {
+	type s struct {
+		L []string
+		D []time.Duration
+	}
+	data := []s{{D: []time.Duration{time.Second}}}
+	opt := jsonv2.FormatNilSliceAsNull(true)
+
+	out, err := ToJSON(data, []string{"L", "D"}, JSONOptions{EncodingOptions: opt})
+	if want := `[{"D":[1000000000],"L":null}]`; err != nil || out != want {
+		t.Errorf("json: want %s, got %s (err: %v)", want, out, err)
+	}
+	if got, want := ToCSV(data, []string{"L", "D"}, CSVOptions{EncodingOptions: opt}), "L,D\nnull,[1000000000]"; got != want {
+		t.Errorf("csv: want %q, got %q", want, got)
 	}
 }

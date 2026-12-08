@@ -13,7 +13,8 @@ package weave
 
 import (
 	"encoding"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"go/format"
@@ -267,11 +268,12 @@ func ToCSV[Any any](st []Any, columns []string, options CSVOptions) string {
 	}
 
 	columnMap := buildColumnMap(st[0], columns)
+	opts := json.JoinOptions(DefaultEncodeOptions, options.EncodingOptions)
 
 	var csv strings.Builder // stores the actual data
 
 	for _, s := range st { // operate on each struct
-		row := stringifyStructCSV(s, columns, columnMap)
+		row := stringifyStructCSV(s, columns, columnMap, opts)
 		if row == "" { // a lone empty cell would be a blank line, which CSV readers skip
 			row = `""`
 		}
@@ -282,9 +284,9 @@ func ToCSV[Any any](st []Any, columns []string, options CSVOptions) string {
 	return strings.TrimSuffix(hdr+"\n"+csv.String(), "\n")
 }
 
-// helper function for ToCSVHash
-// returns a string of a CSV row populated by the data in the struct that corresponds to the columns
-func stringifyStructCSV(s any, columns []string, columnMap map[string][]int) string {
+// stringifyStructCSV returns a CSV row populated by the data in the struct that corresponds to
+// the columns.
+func stringifyStructCSV(s any, columns []string, columnMap map[string][]int, opts json.Options) string {
 	var row strings.Builder
 
 	// deconstruct the struct
@@ -299,7 +301,7 @@ func stringifyStructCSV(s any, columns []string, columnMap map[string][]int) str
 		} else {
 			// walk the indices to find value
 			// NOTE(rlandau): do NOT use FieldByIndex, as it panics if the indices walk a nil.
-			row.WriteString(csvField(csvValueString(fieldByIndexNoPanic(structVals, findices))))
+			row.WriteString(csvField(csvValueString(fieldByIndexNoPanic(structVals, findices), opts)))
 		}
 		row.WriteString(",") // append comma to token
 	}
@@ -337,7 +339,7 @@ func fieldByIndexNoPanic(start reflect.Value, index []int) reflect.Value {
 // It honours encoding.TextMarshaler and JSON-encodes slices, arrays, and maps.
 //
 // Nil pointers are empty cells (CSV's usual "missing"); anything else falls back to fmt's %v.
-func csvValueString(v reflect.Value) string {
+func csvValueString(v reflect.Value, opts json.Options) string {
 	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
 		return ""
 	}
@@ -356,8 +358,8 @@ func csvValueString(v reflect.Value) string {
 		// we rely on the JSON marshaler here to ensure that
 		// 1) custom marshaling is preserved and
 		// 2) they print unambiguously (ex: as `["a b","c"]`` rather than `[a b c]`)`
-		if v.CanInterface() && (v.Kind() == reflect.Array || !v.IsNil() || hasCustomEncoding(v)) {
-			if b, err := json.Marshal(v.Interface()); err == nil {
+		if v.CanInterface() { // json/v2 writes nil slices and maps as [] and {}
+			if b, err := json.Marshal(v.Interface(), opts); err == nil {
 				return string(b)
 			}
 		}
@@ -461,6 +463,7 @@ func ToJSON[Any any](st []Any, columns []string, options JSONOptions) (string, e
 	}
 
 	columnMap := buildColumnMap(st[0], columns)
+	opts := json.JoinOptions(DefaultEncodeOptions, options.EncodingOptions)
 
 	var sb strings.Builder
 	sb.WriteRune('[') // open JSON array
@@ -482,7 +485,7 @@ func ToJSON[Any any](st []Any, columns []string, options JSONOptions) (string, e
 			// a nil anywhere on the path stops the walk there
 			data := fieldByIndexNoPanic(structVO, fIndex)
 			// jsonValue makes it a real JSON null, not "nil" or "" or "null"
-			if _, err := g.SetP(jsonValue(data), key); err != nil {
+			if _, err := g.SetP(jsonValue(data, opts), key); err != nil {
 				return "", err
 			}
 		}
@@ -499,15 +502,10 @@ func ToJSON[Any any](st []Any, columns []string, options JSONOptions) (string, e
 // These fields are marshaled via `Kind` switch.
 //
 // Nil pointers and interfaces become nil (JSON null).
-func jsonValue(data reflect.Value) any {
-	// keep emitting [] for nil slices, rather than encoding/json's null,
-	// unless the type has its own encoding (ex: a nil json.RawMessage is null)
-	if data.Kind() == reflect.Slice && data.IsNil() && !hasCustomEncoding(data) {
-		return []any{}
-	}
+func jsonValue(data reflect.Value, opts json.Options) any {
 	if data.CanInterface() {
-		if b, err := json.Marshal(data.Interface()); err == nil {
-			return json.RawMessage(b)
+		if b, err := json.Marshal(data.Interface(), opts); err == nil {
+			return jsontext.Value(b)
 		}
 	}
 
@@ -517,7 +515,7 @@ func jsonValue(data reflect.Value) any {
 		if data.IsNil() {
 			return nil
 		}
-		return jsonValue(data.Elem())
+		return jsonValue(data.Elem(), opts)
 	case reflect.Bool:
 		return data.Bool()
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -547,25 +545,12 @@ func jsonValue(data reflect.Value) any {
 		// rebuild element by element to retain proper typing
 		arr := make([]any, data.Len())
 		for i := range arr {
-			arr[i] = jsonValue(data.Index(i))
+			arr[i] = jsonValue(data.Index(i), opts)
 		}
 		return arr
 	default:
 		return fmt.Sprintf("%v", data)
 	}
-}
-
-var (
-	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
-	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
-)
-
-// hasCustomEncoding returns true if v's type (or a pointer to it) implements json.Marshaler or
-// encoding.TextMarshaler.
-// We always check *T as it covers both pointer and value receivers. Pretty neat, hunh?
-func hasCustomEncoding(v reflect.Value) bool {
-	pt := reflect.PointerTo(v.Type())
-	return pt.Implements(jsonMarshalerType) || pt.Implements(textMarshalerType)
 }
 
 // ToJSONExclude is BROKEN UNTIL Gabs ISSUE#141 IS RESOLVED

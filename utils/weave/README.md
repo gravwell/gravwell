@@ -102,15 +102,15 @@ type A struct {
 
 - As with normal JSON encoding, only exported struct fields can be output.
 
-- Exported values are encoded with encoding/json, so `MarshalJSON` and `MarshalText` are honoured (`time.Time` is RFC3339, UUIDs and IPs are strings, `json.RawMessage` is embedded as-is) and bools, maps, and structs keep their JSON types.
+- Exported values are encoded with json/v2 using `DefaultEncodeOptions` + `JSONOptions.EncodingOptions`, so `MarshalJSON` and `MarshalText` are honoured and bools, maps, and structs keep their JSON types.
 
-- A nil pointer anywhere on a column's path is written as `null`; zero values are not invented for it. Nil slices are written as `[]`.
+- A nil pointer anywhere on a column's path is written as `null`; zero values are not invented for it. Nil slices and maps are written as `[]` and `{}`.
 
 ## ToCSV
 
 - Values implementing `encoding.TextMarshaler` are printed via `MarshalText` (ex: `time.Time` is RFC3339).
 
-- Slices, arrays, and maps are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`).
+- Slices, arrays, and maps are JSON-encoded so cells are unambiguous (`["a b","c"]`, not `[a b c]`), using `DefaultEncodeOptions` + `CSVOptions.EncodingOptions`.
 
 - A nil pointer anywhere on a column's path is an empty cell (as it is in ToTable).
 
@@ -119,8 +119,3 @@ type A struct {
 The blacklist parameter is currently ineffectual due to a bug in how the JSON library (Gabs) `.Wrap()`s existing structures. I have opened a PR [#142](https://github.com/Jeffail/gabs/pull/142) to fix this.
 
 This function will instead output ALL exported fields at all depths.
-
-# TODOs
-
-- [ ] Create ToCSVExclude, consuming column list as blacklist
-- [ ] Make qualified column names case-insensitive
