@@ -607,7 +607,7 @@ func TestToCSV(t *testing.T) {
 			}
 
 			want := "a,ptr.b\n" +
-				"1,nil"
+				"1,"
 
 			actual := ToCSV([]ptrstruct{st}, []string{"a", "ptr.b"}, CSVOptions{})
 
@@ -621,7 +621,7 @@ func TestToCSV(t *testing.T) {
 			}
 
 			want := "a,ptr,ptr.b\n" +
-				"1,nil,nil"
+				"1,,"
 
 			actual := ToCSV([]ptrstruct{st}, []string{"a", "ptr", "ptr.b"}, CSVOptions{})
 
@@ -2443,7 +2443,7 @@ func TestJSONTyping(t *testing.T) {
 		if len(recs) != 2 {
 			t.Fatalf("expected a header and 1 row, got %d", len(recs))
 		}
-		want := []string{"false", "2026-12-03T17:20:35.5Z", "nil", "nil", id.String(), "10.0.0.1",
+		want := []string{"false", "2026-12-03T17:20:35.5Z", "", "", id.String(), "10.0.0.1",
 			`{"k":[1,2]}`, `["a b","c"]`, "[]", `{"x":1}`}
 		if !reflect.DeepEqual(want, recs[1]) {
 			t.Errorf("wrong cells\n---got---\n%q\n---want---\n%q", recs[1], want)
@@ -2467,13 +2467,32 @@ func TestJSONUnexportedFloat32(t *testing.T) {
 func TestPointerRows(t *testing.T) {
 	type s struct{ A int }
 	rows := []*s{{A: 1}, nil}
-	if got, want := ToCSV(rows, []string{"A"}, CSVOptions{}), "A\n1\nnil"; got != want {
+	if got, want := ToCSV(rows, []string{"A"}, CSVOptions{}), "A\n1\n\"\""; got != want {
 		t.Errorf("csv: want %q, got %q", want, got)
 	}
 	if got, err := ToJSON(rows, []string{"A"}, JSONOptions{}); err != nil || got != `[{"A":1},{"A":null}]` {
 		t.Errorf("json: got %q (err: %v)", got, err)
 	}
-	if got := ToTable(rows, []string{"A"}, TableOptions{}); !strings.Contains(got, "1") || !strings.Contains(got, "nil") {
+	if got := ToTable(rows, []string{"A"}, TableOptions{}); !strings.Contains(got, "1") || strings.Contains(got, "nil") {
 		t.Errorf("table: got %q", got)
+	}
+}
+
+// a trailing row of empty (nil) cells must survive, and readers must see every row
+func TestCSVTrailingEmptyRows(t *testing.T) {
+	type s struct {
+		A *int
+		B string
+	}
+	one := 1
+	for _, cols := range [][]string{{"A", "B"}, {"A"}} {
+		out := ToCSV([]*s{{A: &one, B: "x "}, nil}, cols, CSVOptions{})
+		recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+		if err != nil || len(recs) != 3 {
+			t.Fatalf("cols %v: want 3 records, got %q (err: %v) from %q", cols, recs, err, out)
+		}
+		if len(cols) == 2 && recs[1][1] != "x " {
+			t.Errorf("trailing whitespace lost: %q", recs[1][1])
+		}
 	}
 }

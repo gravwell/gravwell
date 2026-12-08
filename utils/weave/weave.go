@@ -270,11 +270,16 @@ func ToCSV[Any any](st []Any, columns []string, options CSVOptions) string {
 
 	var csv strings.Builder // stores the actual data
 
-	for _, s := range st { // operate on each struct'
-		csv.WriteString(stringifyStructCSV(s, columns, columnMap) + "\n")
+	for _, s := range st { // operate on each struct
+		row := stringifyStructCSV(s, columns, columnMap)
+		if row == "" { // a lone empty cell would be a blank line, which CSV readers skip
+			row = `""`
+		}
+		csv.WriteString(row + "\n")
 	}
 
-	return strings.TrimSpace(hdr + "\n" + csv.String())
+	// only drop the final newline; TrimSpace would eat empty cells and whitespace in the last row
+	return strings.TrimSuffix(hdr+"\n"+csv.String(), "\n")
 }
 
 // helper function for ToCSVHash
@@ -331,10 +336,10 @@ func fieldByIndexNoPanic(start reflect.Value, index []int) reflect.Value {
 // csvValueString coerces a reflect value into a CSV cell.
 // It honours encoding.TextMarshaler and JSON-encodes slices, arrays, and maps.
 //
-// Nil pointers are "nil"; anything else falls back to fmt's %v.
+// Nil pointers are empty cells (CSV's usual "missing"); anything else falls back to fmt's %v.
 func csvValueString(v reflect.Value) string {
 	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
-		return "nil"
+		return ""
 	}
 	if v.CanInterface() { // unexported values can't have methods called on them
 		if tm, ok := reflect.TypeAssert[encoding.TextMarshaler](v); ok {
@@ -364,7 +369,7 @@ func csvValueString(v reflect.Value) string {
 // ToTable when given an array of an arbitrary struct and the list of *fully-qualified* fields,
 // outputs a table containing the data in the array of the struct.
 // If no columns are specified or st is nil, returns the empty string.
-// If ToTable encounters a nil pointer while traversing the data, it will populate the cell (and the cells of all child fields) with "nil".
+// If ToTable encounters a nil pointer while traversing the data, it will populate the cell (and the cells of all child fields) empty.
 //
 // ! Returns the empty string if data or columns are empty.
 func ToTable[Any any](st []Any, columns []string, options TableOptions) string {
@@ -385,11 +390,10 @@ func ToTable[Any any](st []Any, columns []string, options TableOptions) string {
 			findicies := columnMap[columns[k]]
 			if findicies != nil {
 				data := fieldByIndexNoPanic(structVals, findicies)
+				if (data.Kind() == reflect.Pointer || data.Kind() == reflect.Interface) && data.IsNil() {
+					continue // the walk stopped at a nil; leave the cell empty, as CSV does
+				}
 				if data.Kind() == reflect.Pointer {
-					if data.IsNil() { // the walk stopped at a nil
-						rows[i][k] = "nil"
-						continue
-					}
 					data = data.Elem()
 				}
 				// save the data into our row
