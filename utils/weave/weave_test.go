@@ -1640,7 +1640,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 	t.Run("depth 0", func(t *testing.T) {
 		exp, expFound := reflect.TypeFor[lvl1]().FieldByName("a")
-		got, gotFound, _, err := FindQualifiedField[lvl1]("a", lvl1{})
+		got, gotFound, _, err := FindQualifiedField("a", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1655,7 +1655,7 @@ func TestFindQualifiedField(t *testing.T) {
 	})
 	t.Run("depth 0 pointer", func(t *testing.T) {
 		exp, expFound := reflect.TypeFor[lvl2]().FieldByName("c")
-		got, gotFound, _, err := FindQualifiedField[lvl2]("c", lvl2{})
+		got, gotFound, _, err := FindQualifiedField("c", lvl2{})
 		if err != nil {
 			panic(err)
 		}
@@ -1671,7 +1671,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 	t.Run("promoted", func(t *testing.T) {
 		exp, expFound := reflect.TypeFor[lvl1]().FieldByName("b")
-		got, gotFound, _, err := FindQualifiedField[lvl1]("b", lvl1{})
+		got, gotFound, _, err := FindQualifiedField("b", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1687,7 +1687,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 	t.Run("promoted pointer", func(t *testing.T) {
 		exp, expFound := reflect.TypeFor[lvl1]().FieldByName("c")
-		got, gotFound, _, err := FindQualifiedField[lvl1]("c", lvl1{})
+		got, gotFound, _, err := FindQualifiedField("c", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1704,7 +1704,7 @@ func TestFindQualifiedField(t *testing.T) {
 		var expIndexPath = []int{1, 0}
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex(expIndexPath)
 
-		got, _, gotIndexPath, err := FindQualifiedField[lvl1]("l2.b", lvl1{})
+		got, _, gotIndexPath, err := FindQualifiedField("l2.b", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1728,7 +1728,7 @@ func TestFindQualifiedField(t *testing.T) {
 		var expIndexPath = []int{0, 1, 0}
 		var exp = reflect.TypeFor[outer]().FieldByIndex(expIndexPath)
 
-		got, _, gotIndexPath, err := FindQualifiedField[outer]("too.mu", outer{})
+		got, _, gotIndexPath, err := FindQualifiedField("too.mu", outer{})
 		if err != nil {
 			panic(err)
 		}
@@ -1754,7 +1754,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 		var exp = reflect.TypeFor[outer]().FieldByIndex([]int{0, 1, 1})
 
-		got, _, _, err := FindQualifiedField[lvl1]("too.mu", outer{})
+		got, _, _, err := FindQualifiedField("too.mu", outer{})
 		if err != nil {
 			panic(err)
 		}
@@ -1768,7 +1768,7 @@ func TestFindQualifiedField(t *testing.T) {
 
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex([]int{0, 1})
 
-		got, _, _, err := FindQualifiedField[lvl1]("l2.c", lvl1{})
+		got, _, _, err := FindQualifiedField("l2.c", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1782,7 +1782,7 @@ func TestFindQualifiedField(t *testing.T) {
 	t.Run("embedded + depth 2", func(t *testing.T) {
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex([]int{0, 2, 0})
 
-		got, _, _, err := FindQualifiedField[lvl1]("l3.d", lvl1{})
+		got, _, _, err := FindQualifiedField("l3.d", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1796,7 +1796,7 @@ func TestFindQualifiedField(t *testing.T) {
 	t.Run("depth 3", func(t *testing.T) {
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex([]int{0, 2, 0})
 
-		got, _, _, err := FindQualifiedField[lvl1]("l2.l3.d", lvl1{})
+		got, _, _, err := FindQualifiedField("l2.l3.d", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1811,7 +1811,7 @@ func TestFindQualifiedField(t *testing.T) {
 	t.Run("first-class internal struct @ depth 0", func(t *testing.T) {
 		var exp = reflect.TypeFor[lvl3]().FieldByIndex([]int{1, 1})
 
-		got, _, _, err := FindQualifiedField[lvl3]("e.b", lvl3{})
+		got, _, _, err := FindQualifiedField("e.b", lvl3{})
 		if err != nil {
 			panic(err)
 		}
@@ -1824,7 +1824,7 @@ func TestFindQualifiedField(t *testing.T) {
 	t.Run("deeply nested first-class struct", func(t *testing.T) {
 		var exp = reflect.TypeFor[lvl1]().FieldByIndex([]int{1, 2, 1, 1})
 
-		got, _, _, err := FindQualifiedField[lvl1]("l2.l3.e.b", lvl1{})
+		got, _, _, err := FindQualifiedField("l2.l3.e.b", lvl1{})
 		if err != nil {
 			panic(err)
 		}
@@ -1835,7 +1835,7 @@ func TestFindQualifiedField(t *testing.T) {
 	})
 
 	t.Run("empty column name", func(t *testing.T) {
-		field, found, index, err := FindQualifiedField[lvl1]("", lvl1{})
+		field, found, index, err := FindQualifiedField("", lvl1{})
 		if err != nil {
 			t.Error(err)
 		}
@@ -1851,7 +1851,7 @@ func TestFindQualifiedField(t *testing.T) {
 	})
 
 	t.Run("nil struct", func(t *testing.T) {
-		field, found, index, err := FindQualifiedField[lvl1]("a", nil)
+		field, found, index, err := FindQualifiedField("a", nil)
 		want := ErrStructIsNil
 		if !errors.Is(err, want) {
 			t.Errorf("Expected '%v', got '%v'", want, err)
@@ -1868,7 +1868,7 @@ func TestFindQualifiedField(t *testing.T) {
 	})
 
 	t.Run("not a struct", func(t *testing.T) {
-		field, found, index, err := FindQualifiedField[map[string]string]("a", map[string]string{})
+		field, found, index, err := FindQualifiedField("a", map[string]string{})
 		want := ErrNotAStruct
 		if !errors.Is(err, want) {
 			t.Errorf("Expected '%v', got '%v'", want, err)

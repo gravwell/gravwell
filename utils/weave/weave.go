@@ -519,12 +519,12 @@ func jsonValue(data reflect.Value, opts json.Options) any {
 // FieldByIndex) to the field (more on this below), and any errors.
 //
 // ! st must be a struct
-func FindQualifiedField[Any any](qualCol string, st any) (field reflect.StructField, found bool, index []int, err error) {
+func FindQualifiedField(qualCol string, st any) (field reflect.StructField, found bool, index []int, err error) {
 	// Design Note:
-	// Index path is returned becaue field.Index is NOT reliable for some
+	// Index path is returned because field.Index is NOT reliable for some
 	// nested fields. Fields do not necessarily know their complete index path
 	// for the given parent struct and therefore using field.Index in FieldByIndex
-	// can cause unexpected, erroneous reults (generally fetching items at a
+	// can cause unexpected, erroneous results (generally fetching items at a
 	// higher depth than the field actually is).
 	// The returned index path is composed of the known indices of every field
 	// touched during traversal, returning a complete path.
@@ -671,7 +671,7 @@ func buildColumnMap(st any, columns []string) (columnMap map[string][]int, err e
 	for i := range columns {
 		// map column names to their field indices
 		// if a name is not found, nil it so it can be skipped later
-		_, fo, index, err := FindQualifiedField[any](columns[i], st)
+		_, fo, index, err := FindQualifiedField(columns[i], st)
 		if err != nil {
 			return nil, err
 		}
