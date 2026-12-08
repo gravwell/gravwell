@@ -50,7 +50,6 @@ type session struct {
 	Origin      net.IP
 	LastHit     string // timestamp
 	TempSession bool
-	Synced      bool
 }
 
 var timeformats = []string{time.RFC3339, time.DateOnly}
@@ -92,7 +91,6 @@ func sessions() action.Pair {
 					Origin:      rs.Origin,
 					LastHit:     rs.LastHit.Local().Format(time.RFC3339),
 					TempSession: rs.TempSession,
-					Synced:      rs.Synced,
 				}
 			}
 
