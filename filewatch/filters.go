@@ -645,10 +645,17 @@ func (f *FilterManager) checkRename(fpath string, id FileId) (isRename bool, err
 					delete(f.states, k)
 					delete(f.followers, k)
 					k.FilePath = fpath
+					//the file may have been renamed over one we were already following
+					replaced := f.followers[k]
 					v.setFileName(k)
 					f.states[k] = v.state
 					f.followers[k] = v
 					isRename = true
+					if replaced != nil && replaced != v {
+						if err = replaced.Close(); err != nil {
+							return
+						}
+					}
 				}
 			} else {
 				removeFollower = true
