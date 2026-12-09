@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gravwell/gravwell/v3/ingest"
 	"github.com/gravwell/gravwell/v3/ingest/log"
@@ -764,37 +765,58 @@ func (f *FilterManager) LoadFile(fpath string) (bool, error) {
 	return ok, nil
 }
 
-// LoadFileList starts followers for the listed files. A file that can't be followed
-// is logged and skipped, so one bad file doesn't stop the rest.
+// LoadFileList follows the newest listed files (the list is oldest first) until there are
+// Max-Files-Watched followers. A file that can't be followed is logged and skipped, and an older file takes its slot.
 func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	var matched []watchedFile
-	for _, wf := range lst {
-		dir, name := filepath.Dir(wf.pth), filepath.Base(wf.pth)
-		for _, v := range f.filters {
-			if v.loc == dir && f.matchFile(v.mtchs, name) {
-				matched = append(matched, wf)
+	var failed, tried int
+	var started []*follower // newest first
+	for i := len(lst) - 1; i >= 0; i-- {
+		wf := lst[i]
+		n := f.matchCount(wf.pth)
+		if n == 0 {
+			continue
+		}
+		if f.maxFilesWatched > 0 && len(f.followers)+n > f.maxFilesWatched {
+			if len(f.followers) >= f.maxFilesWatched {
 				break
 			}
+			continue // matches more filters than there are free slots; an older file may fit
 		}
-	}
-	lst = matched
-	if n := max(f.maxFilesWatched, 0); len(lst) > n { // a negative cap would panic the slice
-		lst = lst[len(lst)-n:] // list is oldest first, keep the newest
-	}
-	var failed int
-	for _, wf := range lst {
+		tried++
 		if _, err := f.launchFollowers(wf.pth, false); err != nil {
 			f.logger.Error("failed to follow file", log.KV("path", wf.pth), log.KVErr(err))
 			failed++
 		}
+		for _, v := range f.filters {
+			if fl, ok := f.followers[FileName{BaseName: v.bname, FilePath: wf.pth}]; ok {
+				started = append(started, fl)
+			}
+		}
+	}
+	// eviction drops the longest idle follower, so make older files look idle longer, as if started oldest first;
+	// the spread stays under maxIdleDataTime so partial lines aren't flushed early
+	now, step := time.Now(), min(time.Millisecond, maxIdleDataTime/time.Duration(2*len(started)+1))
+	for i, fl := range started {
+		fl.setLastAct(now.Add(-time.Duration(i) * step))
 	}
 	if failed > 0 {
 		f.logger.Warn("some files could not be followed at startup; they are retried on their next write",
-			log.KV("failed", failed), log.KV("total", len(lst)))
+			log.KV("failed", failed), log.KV("total", tried))
 	}
 	return nil
+}
+
+// matchCount returns how many filters match fpath, which is how many followers it gets.
+func (f *FilterManager) matchCount(fpath string) (n int) {
+	dir, name := filepath.Dir(fpath), filepath.Base(fpath)
+	for _, v := range f.filters {
+		if v.loc == dir && f.matchFile(v.mtchs, name) {
+			n++
+		}
+	}
+	return
 }
 
 func appendErr(err, nerr error) error {
