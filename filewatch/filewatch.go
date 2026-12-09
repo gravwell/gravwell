@@ -225,7 +225,6 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 	}
 	// Now add the subdirectories
 	if c.Recursive {
-		// ReadDir closes the directory; a leaked handle keeps Windows from deleting or moving it
 		files, err := os.ReadDir(c.BaseDir)
 		if err != nil {
 			return err
