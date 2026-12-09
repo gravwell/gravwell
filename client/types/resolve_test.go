@@ -26,9 +26,9 @@ func TestRangeTimeframeJSON(t *testing.T) {
 		v    any
 		want string
 	}{
-		{"nil zone is null", RangeTimeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"},
+		{"null zone", RangeTimeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"},
 			`{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":null}`},
-		{"zone", RangeTimeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: &denver},
+		{"zone", RangeTimeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: NewNullable(denver)},
 			`{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":"America/Denver"}`},
 		{"resolved", ResolveTimeRangeResponse{Status: ResolveTimeRangeStatusResolved, Start: &start, End: &end},
 			`{"Status":"resolved","Start":"2026-10-07T14:04:05Z","End":"2026-10-07T15:04:05Z"}`},
@@ -56,17 +56,17 @@ func TestTimeframeJSON(t *testing.T) {
 		v    any
 		want string
 	}{
-		{"range with nil zone", Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"},
+		{"range with null zone", Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"},
 			`{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":null}`},
-		{"range with zone", Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: &denver},
+		{"range with zone", Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: NewNullable(denver)},
 			`{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":"America/Denver"}`},
 		{"preview", Timeframe{Kind: TimeframeKindPreview}, `{"Kind":"preview"}`},
-		{"preview drops stray fields", Timeframe{Kind: TimeframeKindPreview, Start: "NOW-1h", Timezone: &denver}, `{"Kind":"preview"}`},
+		{"preview drops stray fields", Timeframe{Kind: TimeframeKindPreview, Start: "NOW-1h", Timezone: NewNullable(denver)}, `{"Kind":"preview"}`},
 		{"empty kind", Timeframe{}, `{"Kind":""}`},
 		{"pointer", &Timeframe{Kind: TimeframeKindPreview}, `{"Kind":"preview"}`},
 		{"nil launch timeframe is left out", StartSearchRequest{}, ``},
 		{"launch info timeframe is null", SearchLaunchInfo{}, `"Timeframe":null`},
-		{"launch info timeframe", SearchLaunchInfo{Timeframe: &Timeframe{Kind: TimeframeKindPreview}}, `"Timeframe":{"Kind":"preview"}`},
+		{"launch info timeframe", SearchLaunchInfo{Timeframe: NewNullable(Timeframe{Kind: TimeframeKindPreview})}, `"Timeframe":{"Kind":"preview"}`},
 	}
 	for _, tt := range tests {
 		for lib, marshal := range map[string]func(any) ([]byte, error){
@@ -128,27 +128,34 @@ func TestTimeframeDecode(t *testing.T) {
 			Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"}},
 		{"range with null Timezone", `{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":null}`,
 			Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"}},
+		{"range with Timezone", `{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":"America/Denver"}`,
+			Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: NewNullable("America/Denver")}},
 		{"preview", `{"Kind":"preview"}`, Timeframe{Kind: TimeframeKindPreview}},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var got Timeframe
-			if err := json.Unmarshal([]byte(tt.in), &got); err != nil {
-				t.Fatal(err)
-			}
+		for lib, unmarshal := range map[string]func([]byte, any) error{
+			"v1": json.Unmarshal,
+			"v2": func(b []byte, v any) error { return jsonv2.Unmarshal(b, v) },
+		} {
+			t.Run(tt.name+"/"+lib, func(t *testing.T) {
+				var got Timeframe
+				if err := unmarshal([]byte(tt.in), &got); err != nil {
+					t.Fatal(err)
+				}
 
-			if got.Kind != tt.want.Kind || got.Start != tt.want.Start || got.End != tt.want.End || got.Timezone != nil {
-				t.Fatalf("got %+v, want %+v", got, tt.want)
-			}
-		})
+				if got != tt.want {
+					t.Fatalf("got %+v, want %+v", got, tt.want)
+				}
+			})
+		}
 	}
 }
 
 func TestTimeframeRange(t *testing.T) {
 	denver := "America/Denver"
 
-	got, ok := Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: &denver}.Range()
-	if !ok || got.Kind != TimeframeKindRange || got.Start != "NOW-1h" || got.End != "NOW" || got.Timezone != &denver {
+	got, ok := Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: NewNullable(denver)}.Range()
+	if !ok || got.Kind != TimeframeKindRange || got.Start != "NOW-1h" || got.End != "NOW" || got.Timezone.Value() != denver {
 		t.Fatalf("got %+v %v, want the range", got, ok)
 	}
 
