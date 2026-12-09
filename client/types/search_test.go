@@ -586,14 +586,12 @@ func TestSearchInfoMarshal(t *testing.T) {
 // SearchInfo body must decode as a SearchSummary.
 func TestSearchInfoEmbedsSummaryFlat(t *testing.T) {
 	si := SearchInfo{
-		SearchSummary: SearchSummary{
-			CommonFields:    CommonFields{ID: "sid"},
-			UserQuery:       "tag=foo",
-			AttachedClients: 2,
-			State:           SearchState{Status: SearchStatusRunning},
-			ItemCount:       7,
-		},
-		ResultsKind: ResultsKindTable,
+		ID:              "sid",
+		UserQuery:       "tag=foo",
+		AttachedClients: 2,
+		State:           SearchState{Status: SearchStatusRunning},
+		ItemCount:       7,
+		ResultsKind:     ResultsKindTable,
 	}
 	b, err := json.Marshal(si)
 	if err != nil {
