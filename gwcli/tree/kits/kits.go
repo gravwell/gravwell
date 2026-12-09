@@ -1060,7 +1060,7 @@ func buildRequests() action.Pair {
 				IPermissions: []types.Capability{types.KitBuild},
 				XPermissions: []types.Capability{types.KitBuild},
 			},
-			DefaultColumns:    []string{"KitID", "KitVersion", "BuildDate"},
+			DefaultColumns:    []string{"KitID", "KitVersion", "CommonFields.CreatedAt"},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 		})
 }
