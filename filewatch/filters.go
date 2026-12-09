@@ -423,7 +423,11 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 		}
 
 		//check base directory and pattern match
-		if p, ok := f.findFileId(v.loc, v.mtchs, id); ok {
+		p, ok := f.findFileId(v.loc, v.mtchs, id)
+		if !ok {
+			p, ok = f.refindFileId(v.loc, v.mtchs, id)
+		}
+		if ok {
 			found = true
 			//we found it, make sure its not the same damn file name
 			if p == fpath {

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -424,5 +425,126 @@ func TestClosedReopenOneFilterFails(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	for _, lh := range lhs {
 		checkOnce(t, lh, map[string]int{"a": 10, "b": 10, "c": 10})
+	}
+}
+
+// TestRenameLookupRacesNextRename renames a followed file again while the rename lookup is reading IDs, so the
+// directory listing has neither the name it was renamed to nor the name it ends up with
+func TestRenameLookupRacesNextRename(t *testing.T) {
+	dir := t.TempDir()
+	fm, lh := newTestFilterManager(t, dir)
+	pa, pb, pc := filepath.Join(dir, "testa"), filepath.Join(dir, "testb"), filepath.Join(dir, "testc")
+	cnt, _, err := writeLines(pa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fm.LoadFile(pa); err != nil {
+		t.Fatal(err)
+	}
+	waitForCount(t, lh, cnt)
+	fm.mtx.Lock()
+	orig := fm.followers[FileName{BaseName: bName, FilePath: pa}]
+	fm.mtx.Unlock()
+
+	var moved atomic.Bool
+	fileIdLookup = func(p string) (FileId, error) {
+		if p == pb && moved.CompareAndSwap(false, true) {
+			if err := os.Rename(pb, pc); err != nil {
+				t.Error(err)
+			}
+		}
+		return getFileIdFromName(p)
+	}
+	t.Cleanup(func() { fileIdLookup = getFileIdFromName })
+
+	if err := os.Rename(pa, pb); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.RenameFollower(pa); err != nil {
+		t.Fatal(err)
+	}
+	if !moved.Load() {
+		t.Fatal("the second rename did not happen during the lookup")
+	}
+	if err := fm.RenameFollower(pb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fm.NewFollower(pc); err != nil {
+		t.Fatal(err)
+	}
+	fm.mtx.Lock()
+	cur, n := fm.followers[FileName{BaseName: bName, FilePath: pc}], len(fm.followers)
+	fm.mtx.Unlock()
+	if orig == nil || cur != orig || n != 1 {
+		t.Fatalf("original follower was not kept under its final name (%d followers)", n)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if got := lh.Count(); got != cnt {
+		t.Fatalf("renamed file was re-read: got %d lines, want %d", got, cnt)
+	}
+}
+
+// TestPendingLaunchAfterNameReused fires New-File-Delay's timer between a rotation on disk and its events: the
+// queued name now holds another followed file, which must not take over the name and close the first file's follower
+func TestPendingLaunchAfterNameReused(t *testing.T) {
+	dir := t.TempDir()
+	lh := newTraceLH()
+	w, err := NewWatcher(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.Close() })
+	w.SetNewFileDelay(time.Second)
+	if err = w.Add(WatchConfig{ConfigName: bName, BaseDir: dir, FileFilter: `*.log`, Hnd: lh}); err != nil {
+		t.Fatal(err)
+	}
+	//not started: events queue up, and the test hands them to the manager in order
+	p1, p2, p3 := filepath.Join(dir, "app.1.log"), filepath.Join(dir, "app.2.log"), filepath.Join(dir, "app.3.log")
+	appendNamed(t, p2, "x", 20)
+	appendNamed(t, p1, "y", 20)
+	for _, p := range []string{p2, p1} {
+		if _, err := w.fman.LoadFile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitWithin(t, 5*time.Second, "first lines", func() bool { return lh.count() == 40 })
+	xid, err := getFileIdFromName(p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.deferNewFile(p2) {
+		t.Fatal("held back a Create for a file we already follow")
+	}
+
+	//a Create for p2 queued earlier, whose delay ran out just as the next rotation landed
+	if w.pending == nil {
+		w.pending, w.moved = map[string]pendingFile{}, map[FileId]movedFile{}
+	}
+	w.pending[p2] = pendingFile{since: time.Now().Add(-time.Minute), id: xid}
+	if err := os.Rename(p2, p3); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p1, p2); err != nil {
+		t.Fatal(err)
+	}
+	w.launchPending()
+
+	//now the events for that rotation, in order
+	if err := w.renameWatchedFile(p2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.watchNewFile(p3); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.renameWatchedFile(p1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.watchNewFile(p2); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	checkOnce(t, lh, map[string]int{"x": 20, "y": 20})
+	if lh.count() != 40 {
+		t.Fatalf("got %d lines, want 40", lh.count())
 	}
 }

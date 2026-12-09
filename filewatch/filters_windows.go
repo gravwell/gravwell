@@ -22,6 +22,11 @@ import (
 	"github.com/gravwell/gravwell/v3/ingest/log"
 )
 
+const (
+	findIdTries    = 3
+	findIdRetryGap = 5 * time.Millisecond
+)
+
 // fmPlatform is the FilterManager state for Close-Inactive and rotation tracking
 type fmPlatform struct {
 	closeInactive time.Duration
@@ -58,6 +63,21 @@ func ignoreMissing(err error) bool {
 // wantIDFor makes addFollower check the opened handle is still the file we looked up
 func wantIDFor(id FileId) *FileId {
 	return &id
+}
+
+// KnownID reports whether a file is followed or was closed by Close-Inactive, under any name
+func (f *FilterManager) KnownID(id FileId) bool {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	if len(f.closedByID[id]) > 0 {
+		return true
+	}
+	for _, flw := range f.followers {
+		if flw.FileId() == id {
+			return true
+		}
+	}
+	return false
 }
 
 // Wanted reports whether any filter matches fpath
@@ -309,19 +329,34 @@ func readRest(lg ingest.IngestLogger, j drainJob) {
 	lg.Info("read the rest of a rotated file", log.KV("path", p), log.KV("was", j.was))
 }
 
-// findIdInDir looks for a file with the given ID in dir under any name
-func findIdInDir(dir string, id FileId) (string, bool) {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return "", false
+// refindFileId retries a rename lookup that missed. Caller MUST HOLD THE LOCK
+func (f *FilterManager) refindFileId(dir string, mtchs []string, id FileId) (string, bool) {
+	p, ok := findIdInDir(dir, id)
+	if !ok || !f.matchFile(mtchs, filepath.Base(p)) {
+		return "", false //gone, or renamed to a name this filter doesn't want
 	}
-	for _, ent := range ents {
-		if !ent.Type().IsRegular() {
-			continue
+	return p, true
+}
+
+// findIdInDir looks for a file with the given ID in dir under any name. A listing taken mid-rotation can miss a
+// file that is renamed again before we read its ID, so a miss lists the directory again.
+func findIdInDir(dir string, id FileId) (string, bool) {
+	for try := 0; try < findIdTries; try++ {
+		if try > 0 {
+			time.Sleep(findIdRetryGap)
 		}
-		p := filepath.Join(dir, ent.Name())
-		if lid, err := getFileIdFromName(p); err == nil && lid == id {
-			return p, true
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return "", false
+		}
+		for _, ent := range ents {
+			if !ent.Type().IsRegular() {
+				continue
+			}
+			p := filepath.Join(dir, ent.Name())
+			if lid, err := getFileIdFromName(p); err == nil && lid == id {
+				return p, true
+			}
 		}
 	}
 	return "", false

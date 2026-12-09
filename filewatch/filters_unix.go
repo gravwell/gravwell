@@ -19,12 +19,13 @@ type closedFile struct {
 	state *int64
 }
 
-func (f *FilterManager) skipUnwanted(string) bool                        { return false }
-func ignoreMissing(error) bool                                           { return false }
-func wantIDFor(FileId) *FileId                                           { return nil }
-func (f *FilterManager) closedFor(string, FileId) map[string]*closedFile { return nil }
-func (f *FilterManager) resumeClosed(*closedFile, string)                {}
-func (f *FilterManager) forgetClosedAt(string)                           {}
-func (f *FilterManager) forgetClosedIn(string)                           {}
-func (f *FilterManager) drainRenamedClosed(string)                       {}
-func (f *FilterManager) waitDrains()                                     {}
+func (f *FilterManager) skipUnwanted(string) bool                             { return false }
+func ignoreMissing(error) bool                                                { return false }
+func wantIDFor(FileId) *FileId                                                { return nil }
+func (f *FilterManager) closedFor(string, FileId) map[string]*closedFile      { return nil }
+func (f *FilterManager) resumeClosed(*closedFile, string)                     {}
+func (f *FilterManager) forgetClosedAt(string)                                {}
+func (f *FilterManager) forgetClosedIn(string)                                {}
+func (f *FilterManager) drainRenamedClosed(string)                            {}
+func (f *FilterManager) waitDrains()                                          {}
+func (f *FilterManager) refindFileId(string, []string, FileId) (string, bool) { return "", false }

@@ -87,6 +87,9 @@ func (wm *WatchManager) deferNewFile(name string) bool {
 	}
 	pf := pendingFile{since: time.Now()}
 	pf.id, pf.err = getFileIdFromName(name) //attribute-only, can't block anyone
+	if pf.err == nil && wm.fman.KnownID(pf.id) {
+		return false //a followed or closed file renamed here, not a new one
+	}
 	if mf, ok := wm.moved[pf.id]; ok && pf.err == nil {
 		delete(wm.moved, pf.id)
 		//a file written after the move may be a new one reusing the ID, restart its delay
@@ -139,6 +142,12 @@ func (wm *WatchManager) launchPending() {
 			continue
 		}
 		delete(wm.pending, p)
+		//events can lag the disk: the file may have moved on and another taken its name, that one has its own Create
+		if pf.err == nil {
+			if id, err := getFileIdFromName(p); err != nil || id != pf.id {
+				continue
+			}
+		}
 		if ok, err := wm.watchNewFile(p); err != nil {
 			wm.logger.Error("failed to watch new file", log.KV("path", p), log.KVErr(err))
 		} else if ok {
