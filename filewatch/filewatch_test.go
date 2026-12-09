@@ -1010,3 +1010,10 @@ func TestStartupNegativeMaxFilesWatched(t *testing.T) {
 		})
 	}, nil, nil, nil, t)
 }
+
+// Count returns the total number of lines handled, including duplicates.
+func (h *safeTrackingLH) Count() int {
+	h.Lock()
+	defer h.Unlock()
+	return h.cnt
+}

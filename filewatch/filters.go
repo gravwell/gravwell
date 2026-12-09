@@ -26,6 +26,12 @@ const (
 	RENAME_COUNT_MAX = 128
 )
 
+// fileIdLookup is how findFileId reads file IDs; tests swap it to delete files mid-scan.
+var fileIdLookup = getFileIdFromName
+
+// newFollower is how addFollower creates followers; tests swap it to fail one filter.
+var newFollower = NewFollower
+
 type filter struct {
 	FollowerEngineConfig
 	bname string //name given to the config file
@@ -107,6 +113,24 @@ func (f *FilterManager) IsWatched(fpath string) bool {
 		}
 	}
 	return false
+}
+
+// fullyFollowed reports whether fpath matches a filter and every matching filter has a follower for it.
+func (f *FilterManager) fullyFollowed(fpath string) bool {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	dir, name := filepath.Dir(fpath), filepath.Base(fpath)
+	var matched bool
+	for _, v := range f.filters {
+		if v.loc != dir || !f.matchFile(v.mtchs, name) {
+			continue
+		}
+		if _, ok := f.followers[FileName{BaseName: v.bname, FilePath: fpath}]; !ok {
+			return false
+		}
+		matched = true
+	}
+	return matched
 }
 
 func (f *FilterManager) SetMaxFilesWatched(max int) {
@@ -334,33 +358,26 @@ func (f *FilterManager) nolockRemoveFollower(fpath string, purgeState bool) (rem
 	return
 }
 
-// walk the directory looking for files, pull the file ID and check if it matches the current file ID
-func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p string, ok bool, err error) {
-	var lid FileId
-	//walk the the directory
-	err = filepath.Walk(base, func(fpath string, fi os.FileInfo, lerr error) (rerr error) {
-		if lerr != nil || fi == nil || ok || !fi.Mode().IsRegular() {
-			//is fi is nil then the file isn't there and we can continue
-			return
+// list the base directory looking for files, pull the file ID and check if it matches the current file ID
+func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p string, ok bool) {
+	ents, err := os.ReadDir(base)
+	if err != nil {
+		return // as with filepath.Walk, an unlistable base (e.g. a deleted subdirectory) is just not found
+	}
+	for _, ent := range ents {
+		if !ent.Type().IsRegular() || !f.matchFile(mtchs, ent.Name()) {
+			continue
 		}
-
-		if filepath.Dir(fpath) != base {
-			return
+		fpath := filepath.Join(base, ent.Name())
+		// a file can vanish or be locked between the listing and here; skip it rather than abort the lookup
+		lid, lerr := fileIdLookup(fpath)
+		if lerr != nil {
+			continue
 		}
-
-		//check if the file matches any filters
-		if f.matchFile(mtchs, filepath.Base(fpath)) {
-			//matches the filter, see if it matches the ID
-			if lid, rerr = getFileIdFromName(fpath); rerr != nil {
-				return
-			}
-			if lid == id {
-				p = fpath
-				ok = true
-			}
+		if lid == id {
+			return fpath, true
 		}
-		return
-	})
+	}
 	return
 }
 
@@ -400,14 +417,7 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 		}
 
 		//check base directory and pattern match
-		p, ok, err := f.findFileId(v.loc, v.mtchs, id)
-		if err != nil {
-			flw.Close()
-			delete(f.states, stid)
-			delete(f.followers, stid)
-			continue
-		}
-		if ok {
+		if p, ok := f.findFileId(v.loc, v.mtchs, id); ok {
 			found = true
 			//we found it, make sure its not the same damn file name
 			if p == fpath {
@@ -484,7 +494,6 @@ func (f *FilterManager) NewFollower(fpath string) (bool, error) {
 // addFollower gets a new follower, adds it to our list, and launches its routine
 // the caller MUST hold the lock
 func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
-	f.expungeOldFiles()
 	stid := FileName{
 		BaseName: fcfg.BaseName,
 		FilePath: fcfg.FilePath,
@@ -511,7 +520,11 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 			return nil
 		}
 	}
-	fl, err := NewFollower(fcfg)
+	// make room before opening: at the fd or inotify limit, NewFollower needs what eviction frees
+	if err := f.expungeOldFiles(); err != nil {
+		f.logger.Warn("failed to stop following old file", log.KVErr(err))
+	}
+	fl, err := newFollower(fcfg)
 	if err != nil {
 		return err
 	}
@@ -558,7 +571,8 @@ func (f *FilterManager) addSeekInfo(bname, fpath string) *int64 {
 	return si
 }
 
-// actually kick off the file follower
+// launchFollowers starts a follower for each filter that matches fpath. A filter that fails
+// doesn't stop the rest; ok reports whether any follower started, err joins the failures.
 func (f *FilterManager) launchFollowers(fpath string, deleteState bool) (ok bool, err error) {
 	//get ID
 	id, err := getFileIdFromName(fpath)
@@ -578,6 +592,7 @@ func (f *FilterManager) launchFollowers(fpath string, deleteState bool) (ok bool
 	fname := filepath.Base(fpath)
 	fdir := filepath.Dir(fpath)
 	var si *int64
+	var errs []error
 
 	//swing through all filters and launch a follower for each one that matches
 FILTER_LOOP:
@@ -616,11 +631,12 @@ FILTER_LOOP:
 			Handler:              v.lh,
 		}
 		if err := f.addFollower(fcfg); err != nil {
-			return false, err
+			errs = append(errs, fmt.Errorf("filter %s: %w", v.bname, err))
+			continue
 		}
 		ok = true
 	}
-	return
+	return ok, errors.Join(errs...)
 }
 
 // checkState looks up a watched file in the state tracker for the filter with base name bname.
@@ -791,14 +807,11 @@ func (f *FilterManager) catchupFollower(fcfg FollowerConfig, qc chan os.Signal) 
 func (f *FilterManager) LoadFile(fpath string) (bool, error) {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	var ok bool
-	var err error
-	if ok, err = f.launchFollowers(fpath, false); err != nil {
-		return false, err
-	}
-	return ok, nil
+	return f.launchFollowers(fpath, false)
 }
 
+// LoadFileList starts followers for the listed files. A file that can't be followed
+// is logged and skipped, so one bad file doesn't stop the rest.
 func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
@@ -816,11 +829,16 @@ func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	if n := max(f.maxFilesWatched, 0); len(lst) > n { // a negative cap would panic the slice
 		lst = lst[len(lst)-n:] // list is oldest first, keep the newest
 	}
+	var failed int
 	for _, wf := range lst {
-		var err error
-		if _, err = f.launchFollowers(wf.pth, false); err != nil {
-			return err
+		if _, err := f.launchFollowers(wf.pth, false); err != nil {
+			f.logger.Error("failed to follow file", log.KV("path", wf.pth), log.KVErr(err))
+			failed++
 		}
+	}
+	if failed > 0 {
+		f.logger.Warn("some files could not be followed at startup; they are retried on their next write",
+			log.KV("failed", failed), log.KV("total", len(lst)))
 	}
 	return nil
 }

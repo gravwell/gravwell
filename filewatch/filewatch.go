@@ -542,9 +542,12 @@ watchRoutine:
 						}
 					}
 				} else {
-					if ok, err := wm.watchNewFile(evt.Name); err != nil {
+					// one filter can fail while others start, so log both
+					ok, err := wm.watchNewFile(evt.Name)
+					if err != nil {
 						wm.logger.Error("failed to watch new file", log.KV("path", evt.Name), log.KVErr(err))
-					} else if ok {
+					}
+					if ok {
 						wm.logger.Info("watching new file", log.KV("path", evt.Name))
 					}
 				}
@@ -567,11 +570,13 @@ watchRoutine:
 					wm.logger.Error("failed to track renamed file", log.KV("path", evt.Name), log.KVErr(err))
 				}
 			} else if evt.Op == fsnotify.Write {
-				// write event, check if we are watching the file, add if needed
-				if !wm.fman.IsWatched(evt.Name) {
-					if ok, err := wm.fman.LoadFile(evt.Name); err != nil {
+				// write event: start any follower that is missing, e.g. one whose filter failed earlier
+				if !wm.fman.fullyFollowed(evt.Name) {
+					ok, err := wm.fman.LoadFile(evt.Name)
+					if err != nil {
 						wm.logger.Error("failed to watch file", log.KV("path", evt.Name), log.KVErr(err))
-					} else if ok {
+					}
+					if ok {
 						wm.logger.Info("watching file", log.KV("path", evt.Name))
 					}
 				}
