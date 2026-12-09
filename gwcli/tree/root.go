@@ -61,6 +61,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/treeutils"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/uniques"
 	"github.com/gravwell/gravwell/v4/ingest/log"
+	"golang.org/x/term"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -68,18 +69,38 @@ import (
 
 var profilerFile *os.File
 
+// isNoInteractive determines interactivity by ORing the flag,
+// env var, and tty detection; any that come back true disable interactivity.
+func isNoInteractive(fs *pflag.FlagSet) (ni bool) {
+	// The intention of this workflow is make gwcli safe for AI agents;
+	// we don't want an agent that forgot to set -x to hang so we give as many outs as possible.
+
+	// get flag state
+	niFlag, err := fs.GetBool(ft.NoInteractive.Name())
+	if err != nil { // something has gone HORRIBLY wrong, but nothing we can do about it now
+		clilog.Writer.Criticalf("failed to read --%s: %v", ft.NoInteractive.Name(), err)
+	}
+	// check for a hard disable in the env
+	_, niEnv := os.LookupEnv(cfgdir.EnvNoInteractive)
+	notaTTY := !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))
+
+	ni = niFlag || niEnv || notaTTY
+	clilog.Writer.Info("NoInteractivity test",
+		log.KV("set as flag", niFlag),
+		log.KV("set as env", niEnv),
+		log.KV("derived from not a tty", notaTTY),
+		log.KV("verdict", ni),
+	)
+	return ni
+}
+
 // global PersistentPreRunE.
 //
 // Before any command is executed, ppre checks for NOCOLOR,
 // ensures the logger is set up,
 // and attempts to log the user into the gravwell instance.
 func ppre(cmd *cobra.Command, args []string) error {
-	// set global interactivity state
-	if ni, err := cmd.Flags().GetBool(ft.NoInteractive.Name()); err != nil {
-		return clilog.GetFlag(err) // if this fails, we have royally screwed up
-	} else {
-		state.SetInteractive(!ni)
-	}
+	state.SetInteractive(!isNoInteractive(cmd.Flags()))
 
 	if isNoColor(cmd.Flags()) {
 		stylesheet.Cur = stylesheet.Plain()

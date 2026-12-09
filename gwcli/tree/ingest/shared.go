@@ -22,7 +22,6 @@ import (
 
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
-	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/spf13/pflag"
 )
 
@@ -147,8 +146,6 @@ func validateDirFlag(dir string) (invalid string, err error) {
 
 // ingestFlags holds all flags so we don't have to keep passing around the pflag set.
 type ingestFlags struct {
-	noInteractive bool
-	//hidden     bool   // include hidden files when ingesting directories
 	recursive  bool   // recursively descend directories
 	src        string // IP address to use as the source of the files; comes in as a net.IP
 	ignoreTS   bool   // all entries will be tagged with the current time rather than any internal timestamping.
@@ -173,16 +170,6 @@ func transmogrifyFlags(fs *pflag.FlagSet) (ingestFlags, []string, error) {
 
 	flags := ingestFlags{}
 
-	if noInteractive, err := fs.GetBool(ft.NoInteractive.Name()); err != nil {
-		return flags, nil, clilog.GetFlag(err)
-	} else {
-		flags.noInteractive = noInteractive
-	}
-	/*if includeHidden, err := fs.GetBool("hidden"); err != nil {
-		return flags, nil, uniques.ErrFlagDNE("hidden", "ingest")
-	} else {
-		flags.hidden = includeHidden
-	}*/
 	if recursive, err := fs.GetBool("recursive"); err != nil {
 		return flags, nil, clilog.GetFlag(err)
 	} else {

@@ -20,6 +20,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
@@ -126,7 +127,7 @@ func runE(c *cobra.Command, args []string) error {
 
 	// if no files were given, launch mother or fail out
 	if len(pathTagPairs) == 0 {
-		if flags.noInteractive {
+		if !state.Interactive() {
 			return errNoFilesSpecified(true)
 		}
 		return mother.Spawn(c.Root(), c, args)
@@ -144,7 +145,7 @@ func runE(c *cobra.Command, args []string) error {
 		spinner     *tea.Program
 		spinnerDone = make(chan struct{})
 	)
-	if !flags.noInteractive {
+	if state.Interactive() {
 		var s = "ingesting file"
 		if cap(resultsCh) > 1 {
 			s += "s"

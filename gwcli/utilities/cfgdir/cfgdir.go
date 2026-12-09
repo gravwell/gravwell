@@ -23,9 +23,10 @@ const (
 
 // environment variables
 const (
-	EnvKeyPassword string = "GRAVWELL_PASSWORD" // environment variable potentially holding a password
-	EnvKeyAPI      string = "GRAVWELL_API_KEY"
-	EnvCfgDir      string = "GWCLI_CONFIG_DIR"
+	EnvKeyPassword   string = "GRAVWELL_PASSWORD" // environment variable potentially holding a password
+	EnvKeyAPI        string = "GRAVWELL_API_KEY"
+	EnvCfgDir        string = "GWCLI_CONFIG_DIR"
+	EnvNoInteractive string = "GWCLI_NO_INTERACTIVE" // if set to any value, disables interactivity
 )
 
 const (
