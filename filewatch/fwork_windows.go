@@ -13,10 +13,15 @@ package filewatch
 
 import (
 	"errors"
-	"fmt"
+	"io/fs"
 	"os"
 	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+const fileReadAttributes = 0x80 //FILE_READ_ATTRIBUTES, not exported by syscall
 
 func getFileId(f *os.File) (id FileId, err error) {
 	var bhfi syscall.ByHandleFileInformation
@@ -30,6 +35,26 @@ func getFileId(f *os.File) (id FileId, err error) {
 	return
 }
 
+// fileStandardInfo mirrors FILE_STANDARD_INFO
+type fileStandardInfo struct {
+	AllocationSize int64
+	EndOfFile      int64
+	NumberOfLinks  uint32
+	DeletePending  bool
+	Directory      bool
+}
+
+// isDeletePending reports whether f was deleted while we hold it, the name stays reserved until we close it
+func isDeletePending(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	var fsi fileStandardInfo
+	err := windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileStandardInfo,
+		(*byte)(unsafe.Pointer(&fsi)), uint32(unsafe.Sizeof(fsi)))
+	return err == nil && fsi.DeletePending
+}
+
 // getFileIdFromName is a windows version of stat that returns something roughly equal to a device and inode.
 // there is voodoo, we all hate it... yet here we are...
 func getFileIdFromName(name string) (id FileId, err error) {
@@ -39,13 +64,11 @@ func getFileIdFromName(name string) (id FileId, err error) {
 		return
 	}
 
-	//make sure to drop the share attributes even in this call because apparently
-	//GetFileINformationByHandle syscall can take time... It looks like a stat...
-	//it smells like a stat... it ain't a stat....
+	//attribute-only access skips share-mode checks, so we never block or get blocked by another process's open
 	shared := uint32(syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE | syscall.FILE_SHARE_DELETE)
-	h, lerr := syscall.CreateFile(p, syscall.GENERIC_READ, shared, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS|syscall.FILE_ATTRIBUTE_READONLY, 0)
+	h, lerr := syscall.CreateFile(p, fileReadAttributes, shared, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if lerr != nil {
-		err = fmt.Errorf("Failed to open %s to check FileID: %w", name, lerr)
+		err = &os.PathError{Op: "open", Path: name, Err: lerr} //keeps os.IsNotExist working
 		return
 	}
 	defer syscall.CloseHandle(h)
@@ -115,4 +138,28 @@ func createDeletableFile(fpath string) (*os.File, error) {
 	}
 
 	return os.NewFile(uintptr(h), fpath), nil
+}
+
+// releaseIfDeleted closes our handle once the file goes delete-pending, after reading what is left,
+// so its name is freed for whoever wants to re-create it. Reports whether the routine should exit
+func (f *follower) releaseIfDeleted() bool {
+	if !isDeletePending(f.fin) {
+		return false
+	}
+	if err := f.processLines(false, true, false); err != nil && !os.IsNotExist(err) {
+		f.err = err
+	}
+	f.lnr.Close()
+	f.deleted.Store(true)
+	return true
+}
+
+// releasedOnDelete reports a reader that releaseIfDeleted already closed
+func releasedOnDelete(err error) bool {
+	return errors.Is(err, fs.ErrClosed)
+}
+
+// Deleted reports whether the routine stopped because the file was deleted while we held it
+func (f *follower) Deleted() bool {
+	return f.deleted.Load()
 }

@@ -60,12 +60,14 @@ type FollowerConfig struct {
 	State    *int64
 	FilterID int
 	Handler  handler
+	wantID   *FileId //the file must still be this one when opened, windows only
 }
 
 type follower struct {
 	FileName
-	filterId int
+	filterId int // index into FilterManager.filters, guarded by its lock
 	id       FileId
+	fin      *os.File
 	lnr      Reader
 	state    *int64
 	mtx      *sync.Mutex
@@ -79,6 +81,7 @@ type follower struct {
 	// FilterManager lock, so code holding that lock may read it without infoMtx.
 	infoMtx sync.Mutex
 	lastAct time.Time
+	deleted atomic.Bool //the routine exited because the file went delete-pending, windows only
 }
 
 func NewFollower(cfg FollowerConfig) (*follower, error) {
@@ -123,6 +126,7 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 	return &follower{
 		filterId: cfg.FilterID,
 		id:       id,
+		fin:      fin,
 		lnr:      lnr,
 		mtx:      &sync.Mutex{},
 		wg:       &sync.WaitGroup{},
@@ -296,7 +300,7 @@ func (f *follower) Close() error {
 	if err := f.fsn.Close(); err != nil {
 		f.err = err
 	}
-	if err := f.lnr.Close(); err != nil {
+	if err := f.lnr.Close(); err != nil && !releasedOnDelete(err) {
 		f.err = err
 	}
 	return f.err
@@ -424,6 +428,9 @@ routineLoop:
 				tckr.Reset(tickInterval)
 			}
 		case <-tckr.C:
+			if f.releaseIfDeleted() {
+				return
+			}
 			//just loop and attempt to get some lines
 			//this is purely to deal with race conditions where lines come in when we are starting up
 			//causing us to miss the event

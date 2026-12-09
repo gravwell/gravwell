@@ -60,6 +60,7 @@ type WatchManager struct {
 	logger     ingest.IngestLogger
 	ctx        context.Context
 	cancel     context.CancelFunc
+	wmPlatform //New-File-Delay and Close-Inactive, windows only
 }
 
 type WatchConfig struct {
@@ -225,11 +226,8 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 	}
 	// Now add the subdirectories
 	if c.Recursive {
-		f, err := os.Open(c.BaseDir)
-		if err != nil {
-			return err
-		}
-		files, err := f.Readdir(0)
+		// ReadDir closes the directory; a leaked handle keeps Windows from deleting or moving it
+		files, err := os.ReadDir(c.BaseDir)
 		if err != nil {
 			return err
 		}
@@ -238,7 +236,7 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 				newConfig := c
 				newConfig.BaseDir = filepath.Join(c.BaseDir, file.Name())
 				wm.addNoLock(newConfig)
-			} else if file.Mode().IsRegular() {
+			} else if file.Type().IsRegular() {
 				// go ahead and try to watch this, see if it matches
 				fpath := filepath.Join(c.BaseDir, file.Name())
 				if _, err := wm.fman.LoadFile(fpath); err != nil {
@@ -311,32 +309,67 @@ func (wm *WatchManager) removeNoLock(path string) error {
 		return ErrNotReady
 	}
 	// See if it's already in the watched list
-	configs, ok := wm.watched[path]
-	if !ok {
+	if _, ok := wm.watched[path]; !ok {
 		// not watched, that's fine
 		return nil
 	}
-
-	if existing, ok := wm.removed[path]; ok {
-		// deduplicate configs
-	dedupLoop:
-		for _, a := range configs {
-			for _, b := range existing {
-				if a == b {
-					continue dedupLoop
-				}
-			}
-			existing = append(existing, a)
+	// a moved directory takes its watched subdirectories with it; drop the deepest first
+	var subs []string
+	prefix := strings.TrimSuffix(path, string(filepath.Separator)) + string(filepath.Separator)
+	for k := range wm.watched {
+		if strings.HasPrefix(k, prefix) {
+			subs = append(subs, k)
 		}
+	}
+	sort.Slice(subs, func(i, j int) bool { return len(subs[i]) > len(subs[j]) })
+	for _, s := range append(subs, path) {
+		wm.removeOneNoLock(s)
+	}
+	return nil
+}
+
+func (wm *WatchManager) removeOneNoLock(path string) {
+	// keep configs for scanRemoved to bring back, deduplicated
+	existing := wm.removed[path]
+dedupLoop:
+	for _, a := range wm.watched[path] {
+		if wm.parentReAddsNoLock(path, a) {
+			continue
+		}
+		for _, b := range existing {
+			if a == b {
+				continue dedupLoop
+			}
+		}
+		existing = append(existing, a)
+	}
+	if len(existing) > 0 {
 		wm.removed[path] = existing
-	} else {
-		wm.removed[path] = configs
 	}
 
 	delete(wm.watched, path)
-	wm.fman.RemoveDirectory(path)
+	if err := wm.fman.RemoveDirectory(path); err != nil {
+		wm.logger.Warn("failed to close followers of removed directory", log.KV("path", path), log.KVErr(err))
+	}
 	wm.watcher.Remove(path)
-	return nil
+}
+
+// parentReAddsNoLock reports whether c is a recursive subdirectory config that
+// the still-watched parent's Create event will add back if path is recreated.
+func (wm *WatchManager) parentReAddsNoLock(path string, c WatchConfig) bool {
+	if !c.Recursive {
+		return false
+	}
+	parent := filepath.Dir(path)
+	for _, p := range wm.watched[parent] {
+		if p.Recursive {
+			p.BaseDir = path
+			if p == c {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func ExtractFilters(ff string) ([]string, error) {
@@ -459,6 +492,8 @@ func (wm *WatchManager) routine(errch chan error) {
 	defer tckr.Stop()
 	mkdirTicker := time.NewTicker(newDirTickInterval)
 	defer mkdirTicker.Stop()
+	houseC, houseStop := wm.houseTicker()
+	defer houseStop()
 
 watchRoutine:
 	for {
@@ -510,14 +545,18 @@ watchRoutine:
 							continue
 						}
 					}
-				} else {
-					if ok, err := wm.watchNewFile(evt.Name); err != nil {
+				} else if !wm.deferNewFile(evt.Name) {
+					// one filter can fail while others start, so log both
+					ok, err := wm.watchNewFile(evt.Name)
+					if err != nil {
 						wm.logger.Error("failed to watch new file", log.KV("path", evt.Name), log.KVErr(err))
-					} else if ok {
+					}
+					if ok {
 						wm.logger.Info("watching new file", log.KV("path", evt.Name))
 					}
 				}
 			} else if evt.Op == fsnotify.Remove {
+				wm.dropPending(evt.Name)
 				// Try to remove it in case this was a directory we're watching
 				if err := wm.Remove(evt.Name); err != nil {
 					wm.logger.Error("error when trying to unwatch potential removed directory", log.KV("path", evt.Name), log.KVErr(err))
@@ -528,15 +567,22 @@ watchRoutine:
 					wm.logger.Info("stopped watching file", log.KV("path", evt.Name))
 				}
 			} else if evt.Op == fsnotify.Rename {
+				wm.pendingRenamed(evt.Name)
+				// a directory moved away sends only a Rename
+				if err := wm.Remove(evt.Name); err != nil {
+					wm.logger.Error("error when trying to unwatch potential moved directory", log.KV("path", evt.Name), log.KVErr(err))
+				}
 				if err := wm.renameWatchedFile(evt.Name); err != nil {
 					wm.logger.Error("failed to track renamed file", log.KV("path", evt.Name), log.KVErr(err))
 				}
 			} else if evt.Op == fsnotify.Write {
-				// write event, check if we are watching the file, add if needed
-				if !wm.fman.IsWatched(evt.Name) {
-					if ok, err := wm.fman.LoadFile(evt.Name); err != nil {
+				// write event: start any follower that is missing, e.g. one whose filter failed earlier
+				if !wm.isPending(evt.Name) && !wm.fman.fullyFollowed(evt.Name) {
+					ok, err := wm.fman.LoadFile(evt.Name)
+					if err != nil {
 						wm.logger.Error("failed to watch file", log.KV("path", evt.Name), log.KVErr(err))
-					} else if ok {
+					}
+					if ok {
 						wm.logger.Info("watching file", log.KV("path", evt.Name))
 					}
 				}
@@ -545,6 +591,9 @@ watchRoutine:
 			if err := wm.fman.FlushStates(); err != nil {
 				wm.logger.Error("failed to flush states", log.KVErr(err))
 			}
+			wm.minuteTick()
+		case <-houseC:
+			wm.housekeeping()
 		case <-mkdirTicker.C:
 			// Scan all the removed directories and see if they got recreated
 			if err := wm.scanRemoved(); err != nil {

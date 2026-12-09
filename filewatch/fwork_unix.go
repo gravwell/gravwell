@@ -36,6 +36,15 @@ func getFileIdFromName(name string) (id FileId, err error) {
 	return
 }
 
+// releaseIfDeleted is windows only, POSIX unlinks never hold the name
+func (f *follower) releaseIfDeleted() bool {
+	return false
+}
+
+func releasedOnDelete(error) bool {
+	return false
+}
+
 // openDeletableFile is a wrapper which ensures that the open file
 // can be deleted by other processes.  The Linux version of this
 // call doesn't really do anything, as this functionality isn't

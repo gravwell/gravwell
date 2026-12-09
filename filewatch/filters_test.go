@@ -9,8 +9,10 @@
 package filewatch
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -235,5 +237,272 @@ func TestLoadFileListSkipsUnreadableFile(t *testing.T) {
 		if watched := fm.IsWatched(wf.pth); watched != (wf.pth != bad) {
 			t.Fatalf("%s: watched = %v", wf.pth, watched)
 		}
+	}
+}
+
+// writeTestList creates empty files in dir and returns them as a startup list, oldest first.
+func writeTestList(t *testing.T, dir string, names ...string) (lst []watchedFile) {
+	t.Helper()
+	for _, n := range names {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, nil, 0660); err != nil {
+			t.Fatal(err)
+		}
+		lst = append(lst, watchedFile{pth: p})
+	}
+	return
+}
+
+func followerSet(fm *FilterManager) map[FileName]bool {
+	fm.mtx.Lock()
+	defer fm.mtx.Unlock()
+	r := map[FileName]bool{}
+	for k := range fm.followers {
+		r[k] = true
+	}
+	return r
+}
+
+// An unreadable file among the newest Max-Files-Watched gives its slot to the next older file.
+func TestLoadFileListReplacesUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	fm.SetMaxFilesWatched(2)
+	lst := writeTestList(t, dir, `testa`, `testb`, `testc`, `testd`)
+	makeUnreadable(t, lst[3].pth)
+
+	if err := fm.LoadFileList(lst); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{false, true, true, false} {
+		if got := fm.IsWatched(lst[i].pth); got != want {
+			t.Fatalf("%s: watched = %v, want %v", lst[i].pth, got, want)
+		}
+	}
+}
+
+// A file matching two filters takes two slots: startup must stay under the cap and not evict its own followers.
+func TestLoadFileListMultipleFiltersStaysUnderCap(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	const other = `other`
+	if err := fm.AddFilter(other, dir, []string{`test[cd]`}, newSafeTrackingLH(), FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	fm.SetMaxFilesWatched(3)
+	lst := writeTestList(t, dir, `testa`, `testb`, `testc`, `testd`)
+
+	if err := fm.LoadFileList(lst); err != nil {
+		t.Fatal(err)
+	}
+	// testd takes 2 slots; testc needs 2 but only 1 is left, so testb gets it
+	want := map[FileName]bool{
+		{BaseName: bName, FilePath: lst[3].pth}: true,
+		{BaseName: other, FilePath: lst[3].pth}: true,
+		{BaseName: bName, FilePath: lst[1].pth}: true,
+	}
+	got := followerSet(fm)
+	if len(got) != len(want) {
+		t.Fatalf("got %d followers %v, want %v", len(got), got, want)
+	}
+	for k := range want {
+		if !got[k] {
+			t.Fatalf("missing follower %v; have %v", k, got)
+		}
+	}
+}
+
+// After startup, the first eviction must drop the oldest startup file, not the newest.
+func TestLoadFileListEvictsOldestFirst(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	fm.SetMaxFilesWatched(3)
+	lst := writeTestList(t, dir, `testa`, `testb`, `testc`, `testd`)
+	if err := fm.LoadFileList(lst); err != nil {
+		t.Fatal(err)
+	}
+
+	newest := writeTestList(t, dir, `teste`)[0].pth
+	if _, err := fm.NewFollower(newest); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{false, false, true, true} {
+		if got := fm.IsWatched(lst[i].pth); got != want {
+			t.Fatalf("%s: watched = %v, want %v", lst[i].pth, got, want)
+		}
+	}
+	if !fm.IsWatched(newest) {
+		t.Fatalf("%s is not watched", newest)
+	}
+}
+
+// Max-Files-Watched <= 0 means no cap, as in expungeOldFiles.
+func TestLoadFileListNoCap(t *testing.T) {
+	for _, max := range []int{0, -1} {
+		dir := t.TempDir()
+		fm, _ := newTestFilterManager(t, dir)
+		fm.SetMaxFilesWatched(max)
+		lst := writeTestList(t, dir, `testa`, `testb`, `testc`)
+		if err := fm.LoadFileList(lst); err != nil {
+			t.Fatal(err)
+		}
+		if n := fm.Followed(); n != len(lst) {
+			t.Fatalf("max %d: following %d files, want %d", max, n, len(lst))
+		}
+	}
+}
+
+var errTestFollower = errors.New("test: follower failed")
+
+// failFollowers makes followers for filter bname fail while the returned flag is set.
+// Call it before creating a WatchManager, so the hook is restored after the watcher closes.
+func failFollowers(t *testing.T, bname string) *atomic.Bool {
+	t.Helper()
+	fail := &atomic.Bool{}
+	fail.Store(true)
+	newFollower = func(cfg FollowerConfig) (*follower, error) {
+		if fail.Load() && cfg.BaseName == bname {
+			return nil, errTestFollower
+		}
+		return NewFollower(cfg)
+	}
+	t.Cleanup(func() { newFollower = NewFollower })
+	return fail
+}
+
+// newTwoFilterWatcher returns an unstarted WatchManager with filters `fa` and `fb`, both matching paco* in dir.
+func newTwoFilterWatcher(t *testing.T, dir string) (*WatchManager, [2]*safeTrackingLH) {
+	t.Helper()
+	w, err := NewWatcher(filepath.Join(t.TempDir(), `state`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := w.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	w.SetMaxFilesWatched(10)
+	var lhs [2]*safeTrackingLH
+	for i, n := range []string{`fa`, `fb`} {
+		lhs[i] = newSafeTrackingLH()
+		if err := w.Add(WatchConfig{ConfigName: n, BaseDir: dir, FileFilter: `paco*`, Hnd: lhs[i]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return w, lhs
+}
+
+func followerFor(fm *FilterManager, bname, fpath string) *follower {
+	fm.mtx.Lock()
+	defer fm.mtx.Unlock()
+	return fm.followers[FileName{BaseName: bname, FilePath: fpath}]
+}
+
+func appendLine(t *testing.T, p, line string) {
+	t.Helper()
+	fout, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0660)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fout.WriteString(line + "\n"); err != nil {
+		fout.Close()
+		t.Fatal(err)
+	}
+	if err := fout.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// When the first of two matching filters fails, the second must still get a follower.
+func TestLaunchFollowersTriesEveryFilter(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	if err := fm.AddFilter(`second`, dir, []string{`test*`}, newSafeTrackingLH(), FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	failFollowers(t, bName)
+	p := filepath.Join(dir, `test.log`)
+	if err := os.WriteFile(p, []byte("one\n"), 0660); err != nil {
+		t.Fatal(err)
+	}
+
+	ok, err := fm.NewFollower(p)
+	if !ok || !errors.Is(err, errTestFollower) {
+		t.Fatalf("got ok=%v err=%v, want ok and the first filter's error", ok, err)
+	}
+	if followerFor(fm, bName, p) != nil || followerFor(fm, `second`, p) == nil {
+		t.Fatal("expected a follower for the second filter only")
+	}
+	if fm.fullyFollowed(p) {
+		t.Fatal("file reported fully followed with a filter missing")
+	}
+}
+
+// A filter that failed at startup must get its follower on the file's next write.
+func TestWriteRetriesFailedFilter(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, `paco.log`)
+	if err := os.WriteFile(p, []byte("one\n"), 0660); err != nil {
+		t.Fatal(err)
+	}
+	fail := failFollowers(t, `fa`)
+	w, lhs := newTwoFilterWatcher(t, dir)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if followerFor(w.fman, `fa`, p) != nil || followerFor(w.fman, `fb`, p) == nil {
+		t.Fatal("expected a startup follower for fb only")
+	}
+
+	fail.Store(false)
+	appendLine(t, p, "two")
+	waitFor(t, "fa follower", func() bool { return followerFor(w.fman, `fa`, p) != nil })
+	waitForCount(t, lhs[0], 2)
+	waitForCount(t, lhs[1], 2)
+	if n := lhs[1].Count(); n != 2 {
+		t.Fatalf("fb handled %d lines, want 2", n)
+	}
+}
+
+// A write to a file every filter already follows must not add or replace followers.
+func TestWriteOnFullyFollowedFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, `paco.log`)
+	if err := os.WriteFile(p, []byte("one\n"), 0660); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := newTwoFilterWatcher(t, dir)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	before := [2]*follower{followerFor(w.fman, `fa`, p), followerFor(w.fman, `fb`, p)}
+	if before[0] == nil || before[1] == nil {
+		t.Fatal("expected startup followers for both filters")
+	}
+
+	appendLine(t, p, "two")
+	// events arrive in order, so once a later new file is followed the write has been handled
+	q := filepath.Join(dir, `paco2.log`)
+	appendLine(t, q, "x")
+	waitFor(t, "new file followers", func() bool { return w.fman.fullyFollowed(q) })
+
+	after := [2]*follower{followerFor(w.fman, `fa`, p), followerFor(w.fman, `fb`, p)}
+	if after != before {
+		t.Fatal("write replaced a follower")
+	}
+	if n := w.fman.Followed(); n != 4 {
+		t.Fatalf("have %d followers, want 4", n)
 	}
 }
