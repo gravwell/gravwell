@@ -481,7 +481,7 @@ type PackedSavedQuery struct {
 	Description        string
 	Labels             []string
 	Query              string
-	SuggestedTimeframe types.SavedQueryTimeframe
+	SuggestedTimeframe types.Nullable[types.Timeframe]
 }
 
 // PackSavedQuery converts a SavedQuery into a PackedSavedQuery for inclusion in a kit.
