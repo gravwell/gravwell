@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -709,7 +710,7 @@ func build() action.Pair {
 
 			// if a path was given, use that as the icon.
 			// if we are in rebuild and a path wasn't given, do not clobber the prior icon.
-			var iconID string
+			var iconID types.Optional[string]
 			if iconPath := strings.TrimSpace(fields["icon"].Provider.Get()); iconPath != "" {
 				resp, err := connection.Client.CreateFile(types.File{
 					Name:        "Kit Icon (" + fields["name"].Provider.Get() + ")",
@@ -725,9 +726,9 @@ func build() action.Pair {
 					return 0, "", err
 				}
 				clilog.Writer.Info("created icon as file", log.KV("ID", resp.ID), log.KV("path", iconPath))
-				iconID = resp.ID
+				iconID = types.NewOptional(resp.ID)
 			} else if priorKBR != nil && priorKBR.Icon != "" {
-				iconID = priorKBR.Icon
+				iconID = types.NewOptional(priorKBR.Icon)
 			}
 
 			// collect items to embed
@@ -751,7 +752,7 @@ func build() action.Pair {
 				}
 			}
 
-			kbr := types.KitBuildRequest{
+			kbr := types.KitBuildInput{
 				Name:              fields["name"].Provider.Get(),
 				KitID:             fields["kit ID"].Provider.Get(),
 				Readme:            fields["readme"].Provider.Get(),
@@ -772,6 +773,30 @@ func build() action.Pair {
 				AgentSkills:       getSliceOrNil(fields["agent skills"].Provider.Get()),
 				EmbeddedItems:     embed,
 				Icon:              iconID,
+			}
+			// carry over the parts of a rebuild/repack that do not have fields of their own
+			if priorKBR != nil {
+				kbr.Description = types.NewOptional(priorKBR.Description)
+				kbr.MinVersion = priorKBR.MinVersion
+				// stored KBRs use all zeroes for "no maximum"; the input expects it omitted instead
+				if priorKBR.MaxVersion.Enabled() {
+					kbr.MaxVersion.Set(priorKBR.MaxVersion)
+				}
+				if priorKBR.Banner != "" {
+					kbr.Banner.Set(priorKBR.Banner)
+				}
+				if priorKBR.Cover != "" {
+					kbr.Cover.Set(priorKBR.Cover)
+				}
+				kbr.Dependencies = priorKBR.Dependencies
+				kbr.ConfigMacros = priorKBR.ConfigMacros
+				kbr.AutomationDeployRules = priorKBR.AutomationDeployRules
+			}
+			// the kit's images must be part of its file set
+			for _, img := range []types.Optional[string]{kbr.Icon, kbr.Banner, kbr.Cover} {
+				if id := img.Value(); id != "" && !slices.Contains(kbr.Files, id) {
+					kbr.Files = append(kbr.Files, id)
+				}
 			}
 
 			if err := kbr.Validate(); err != nil {
@@ -914,6 +939,7 @@ func build() action.Pair {
 						Icon:         from.Icon,
 						Banner:       from.Banner,
 						Cover:        from.Cover,
+						Dependencies: from.Dependencies,
 					}
 					for _, cm := range from.ConfigMacros {
 						priorKBR.ConfigMacros = append(priorKBR.ConfigMacros, cm.KitConfigMacroCreate)

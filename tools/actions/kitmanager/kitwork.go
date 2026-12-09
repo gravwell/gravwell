@@ -27,21 +27,21 @@ import (
 // as a template.  It scans all the types and looks for any items that contain the kit label and adds them to the KBR.
 // It then performs the build, initiates the download, and unpacks the kit to the local kit directory using kitctl.
 func pullKit(cli *client.Client, kbrBase types.KitBuildRequest) (err error) {
-	var kbr types.KitBuildRequest
-	if kbr, err = generateKitBuildRequest(cli, kbrBase); err != nil {
+	var kbi types.KitBuildInput
+	if kbi, err = generateKitBuildRequest(cli, kbrBase); err != nil {
 		err = fmt.Errorf("failed to build kit build request: %w", err)
 		return
 	}
 
-	fmt.Printf("Building kit %s version %v\n", kbr.ID, kbr.Version)
-	var kresp types.KitBuildResponse
-	if kresp, err = cli.BuildKit(kbr); err != nil {
+	fmt.Printf("Building kit %s version %v\n", kbi.KitID, kbi.KitVersion)
+	var kbr types.KitBuildRequest
+	if kbr, err = cli.BuildKit(kbi); err != nil {
 		err = fmt.Errorf("failed to build kit: %w", err)
 		return
 	}
 	// initiate the download request
 	var resp *http.Response
-	if resp, err = cli.KitDownloadRequest(kresp.ID); err != nil {
+	if resp, err = cli.KitDownloadRequest(kbr.ID); err != nil {
 		err = fmt.Errorf("failed to initiate kit download: %w", err)
 		return
 	}
@@ -57,7 +57,7 @@ func pullKit(cli *client.Client, kbrBase types.KitBuildRequest) (err error) {
 		return
 	}
 	pth := fout.Name() // get the file name for the temp file
-	fmt.Printf("Downloading kit %s to %v\n", kbr.ID, pth)
+	fmt.Printf("Downloading kit %s (uID: %v) to %v\n", kbi.KitID, kbr.ID, pth)
 
 	// stream the download to the file
 	if _, err = io.Copy(fout, resp.Body); err != nil {
@@ -83,28 +83,28 @@ func pullKit(cli *client.Client, kbrBase types.KitBuildRequest) (err error) {
 		fmt.Printf("Failed to remove temporary kit file %s: %v\n", pth, lerr)
 	}
 
-	fmt.Printf("Kit %s synced to %s\n", kbr.ID, kitDir)
+	fmt.Printf("Kit %s (uID: %v) synced to %s\n", kbi.KitID, kbr.ID, kitDir)
 	return
 }
 
-func generateKitBuildRequest(cli *client.Client, kbrBase types.KitBuildRequest) (kbr types.KitBuildRequest, err error) {
+func generateKitBuildRequest(cli *client.Client, kbrBase types.KitBuildRequest) (kbr types.KitBuildInput, err error) {
 	// initialize the KBR with the things that are not going to change
-	kbr = types.KitBuildRequest{
+	kbr = types.KitBuildInput{
 		KitID:                 kbrBase.KitID,
 		Name:                  kbrBase.Name,
+		Description:           types.NewOptional(kbrBase.Description),
 		Readme:                kbrBase.Readme,
-		KitVersion:            kbrBase.Version,
+		KitVersion:            kbrBase.KitVersion,
 		MinVersion:            kbrBase.MinVersion,
-		MaxVersion:            kbrBase.MaxVersion,
 		EmbeddedItems:         kbrBase.EmbeddedItems,
-		Icon:                  kbrBase.Icon,
-		Banner:                kbrBase.Banner,
-		Cover:                 kbrBase.Cover,
 		Dependencies:          kbrBase.Dependencies,
 		ConfigMacros:          kbrBase.ConfigMacros,
 		AutomationDeployRules: kbrBase.AutomationDeployRules,
 	}
-	label := targetLabel(kbr.ID)
+	if kbrBase.MaxVersion.Enabled() {
+		kbr.MaxVersion.Set(kbrBase.MaxVersion)
+	}
+	label := targetLabel(kbr.KitID)
 	// sweep through all the types in the kit build list and check for the appropriate labels on each
 	// we also pass in the base build request so that we can also pickup any items in the original kit that
 	// may not have the label.  This means that if a user wants to remove an item from the kit they must
@@ -165,25 +165,22 @@ func generateKitBuildRequest(cli *client.Client, kbrBase types.KitBuildRequest) 
 		return
 	}
 
-	// check the files and include banner, icon, and cover if not in the file set
-	if kbr.Icon != "" {
-		if !slices.Contains(kbr.Files, kbr.Icon) {
-			kbr.Files = append(kbr.Files, kbr.Icon)
+	// carry over banner, icon, and cover (if set), including each in the file set if it is not already
+	carryImage := func(id string, dst *types.Optional[string]) {
+		if id == "" {
+			return
+		}
+		dst.Set(id)
+		if !slices.Contains(kbr.Files, id) {
+			kbr.Files = append(kbr.Files, id)
 		}
 	}
-	if kbr.Banner != "" {
-		if !slices.Contains(kbr.Files, kbr.Banner) {
-			kbr.Files = append(kbr.Files, kbr.Banner)
-		}
-	}
-	if kbr.Cover != "" {
-		if !slices.Contains(kbr.Files, kbr.Cover) {
-			kbr.Files = append(kbr.Files, kbr.Cover)
-		}
-	}
+	carryImage(kbrBase.Icon, &kbr.Icon)
+	carryImage(kbrBase.Banner, &kbr.Banner)
+	carryImage(kbrBase.Cover, &kbr.Cover)
 
-	// now that we have a constructed KitBuildRequest, bump the version number and perform the build
-	kbr.Version++
+	// now that we have a constructed KitBuildInput, bump the version number and perform the build
+	kbr.KitVersion++
 	return
 }
 
@@ -199,7 +196,7 @@ func unpackKitFile(pth, targetDir string) (err error) {
 	return
 }
 
-func getSearchLibraryItems(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getSearchLibraryItems(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var items []types.SavedQuery
 	if items, err = client.Collect(types.QueryOptions{}, cli.ListAllSavedQueries, -1); err != nil {
 		err = fmt.Errorf("failed to get search library items: %w", err)
@@ -213,7 +210,7 @@ func getSearchLibraryItems(cli *client.Client, label string, orig types.KitBuild
 	return
 }
 
-func getKitDashboards(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitDashboards(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var dashboards []types.Dashboard
 	if dashboards, err = client.Collect(types.QueryOptions{}, cli.ListAllDashboards, -1); err != nil {
 		err = fmt.Errorf("failed to get dashboards: %w", err)
@@ -227,7 +224,7 @@ func getKitDashboards(cli *client.Client, label string, orig types.KitBuildReque
 	return
 }
 
-func getKitTemplates(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitTemplates(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var templates []types.Template
 	if templates, err = client.Collect(types.QueryOptions{}, cli.ListAllTemplates, -1); err != nil {
 		err = fmt.Errorf("failed to get user templates: %w", err)
@@ -241,7 +238,7 @@ func getKitTemplates(cli *client.Client, label string, orig types.KitBuildReques
 	return
 }
 
-func getKitActionables(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitActionables(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var actionables []types.Actionable
 	if actionables, err = client.Collect(types.QueryOptions{}, cli.ListAllActionables, -1); err != nil {
 		err = fmt.Errorf("failed to get actionables: %w", err)
@@ -255,7 +252,7 @@ func getKitActionables(cli *client.Client, label string, orig types.KitBuildRequ
 	return
 }
 
-func getKitResources(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitResources(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var resources []types.Resource
 	if resources, err = client.Collect(types.QueryOptions{}, cli.ListAllResources, -1); err != nil {
 		err = fmt.Errorf("failed to get resources: %w", err)
@@ -269,7 +266,7 @@ func getKitResources(cli *client.Client, label string, orig types.KitBuildReques
 	return
 }
 
-func getKitScheduledSearches(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitScheduledSearches(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var searches []types.ScheduledSearch
 	if searches, err = client.Collect(types.QueryOptions{}, cli.ListScheduledSearches, -1); err != nil {
 		err = fmt.Errorf("failed to get scheduled searches: %w", err)
@@ -283,7 +280,7 @@ func getKitScheduledSearches(cli *client.Client, label string, orig types.KitBui
 	return
 }
 
-func getKitScheduledScripts(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitScheduledScripts(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var scripts []types.ScheduledScript
 	if scripts, err = client.Collect(types.QueryOptions{}, cli.ListScheduledScripts, -1); err != nil {
 		err = fmt.Errorf("failed to get scheduled scripts: %w", err)
@@ -297,7 +294,7 @@ func getKitScheduledScripts(cli *client.Client, label string, orig types.KitBuil
 	return
 }
 
-func getKitFlows(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitFlows(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var flows []types.Flow
 	if flows, err = client.Collect(types.QueryOptions{}, cli.ListFlows, -1); err != nil {
 		err = fmt.Errorf("failed to get flows: %w", err)
@@ -311,7 +308,7 @@ func getKitFlows(cli *client.Client, label string, orig types.KitBuildRequest, k
 	return
 }
 
-func getKitAlerts(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitAlerts(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var alerts []types.Alert
 	if alerts, err = client.Collect(types.QueryOptions{}, cli.ListAllAlerts, -1); err != nil {
 		err = fmt.Errorf("failed to get alerts: %w", err)
@@ -325,7 +322,7 @@ func getKitAlerts(cli *client.Client, label string, orig types.KitBuildRequest, 
 	return
 }
 
-func getKitMacros(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitMacros(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var macros []types.Macro
 	if macros, err = client.Collect(types.QueryOptions{}, cli.ListAllMacros, -1); err != nil {
 		err = fmt.Errorf("failed to get macros: %w", err)
@@ -339,7 +336,7 @@ func getKitMacros(cli *client.Client, label string, orig types.KitBuildRequest, 
 	return
 }
 
-func getKitExtractors(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitExtractors(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var extractors []types.AX
 	if extractors, err = client.Collect(types.QueryOptions{}, cli.ListAllExtractions, -1); err != nil {
 		err = fmt.Errorf("failed to get extractors: %w", err)
@@ -353,7 +350,7 @@ func getKitExtractors(cli *client.Client, label string, orig types.KitBuildReque
 	return
 }
 
-func getKitFiles(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitFiles(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	flr, err := client.Collect(types.QueryOptions{}, cli.ListFiles, -1)
 	if err != nil {
 		err = fmt.Errorf("failed to get files: %w", err)
@@ -367,7 +364,7 @@ func getKitFiles(cli *client.Client, label string, orig types.KitBuildRequest, k
 	return
 }
 
-func getKitPlaybooks(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildRequest) (err error) {
+func getKitPlaybooks(cli *client.Client, label string, orig types.KitBuildRequest, kbr *types.KitBuildInput) (err error) {
 	var playbooks []types.Playbook
 	if playbooks, err = client.Collect(types.QueryOptions{}, cli.ListPlaybooks, -1); err != nil {
 		err = fmt.Errorf("failed to get playbooks: %w", err)
