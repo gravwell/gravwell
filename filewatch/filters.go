@@ -280,21 +280,48 @@ func (f *FilterManager) AddFilter(bname, loc string, mtchs []string, lh handler,
 	return nil
 }
 
+// RemoveDirectory drops the filters watching path, closes the followers of
+// files in it, and forgets their states.
 func (f *FilterManager) RemoveDirectory(path string) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	return f.nolockRemoveDirectory(path, true)
+	return f.nolockRemoveDirectory(filepath.Clean(path), true)
 }
 
 func (f *FilterManager) nolockRemoveDirectory(path string, purgeState bool) (err error) {
+	// followers hold their filter's index, so map old indices to new ones (-1 if dropped)
+	remap := make([]int, len(f.filters))
+	kept := f.filters[:0]
+	for i, v := range f.filters {
+		if v.loc == path {
+			remap[i] = -1
+			continue
+		}
+		remap[i] = len(kept)
+		kept = append(kept, v)
+	}
+	clear(f.filters[len(kept):])
+	f.filters = kept
+
 	for k, v := range f.followers {
-		if k.BaseName == path {
-			delete(f.followers, k)
-			if purgeState {
-				delete(f.states, k)
+		id := v.FilterId()
+		inRange := id >= 0 && id < len(remap)
+		if filepath.Dir(k.FilePath) != path && (!inRange || remap[id] >= 0) {
+			if inRange {
+				v.filterId = remap[id]
 			}
-			if err = v.Close(); err != nil {
-				return
+			continue
+		}
+		delete(f.followers, k)
+		if lerr := v.Close(); lerr != nil {
+			err = appendErr(err, lerr)
+		}
+	}
+	if purgeState {
+		// includes states kept for expunged followers
+		for k := range f.states {
+			if filepath.Dir(k.FilePath) == path {
+				delete(f.states, k)
 			}
 		}
 	}
