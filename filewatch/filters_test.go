@@ -1,0 +1,239 @@
+/*************************************************************************
+ * Copyright 2026 Gravwell, Inc. All rights reserved.
+ * Contact: <legal@gravwell.io>
+ *
+ * This software may be modified and distributed under the terms of the
+ * BSD 2-clause license. See the LICENSE file for details.
+ **************************************************************************/
+
+package filewatch
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// newTestFilterManager returns a FilterManager with one `test*` filter on dir.
+func newTestFilterManager(t *testing.T, dir string) (*FilterManager, *safeTrackingLH) {
+	t.Helper()
+	fm, err := NewFilterManager(filepath.Join(t.TempDir(), `state`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fm.Close() })
+	lh := newSafeTrackingLH()
+	if err := fm.AddFilter(bName, dir, []string{`test*`}, lh, FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	return fm, lh
+}
+
+func waitForCount(t *testing.T, lh *safeTrackingLH, want int) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if lh.Count() >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for lines: got %d, want %d", lh.Count(), want)
+}
+
+// A matching file deleted while RenameFollower scans the directory must not
+// make it drop the renamed file's follower and re-read the file from 0.
+func TestRenameFollowerFileVanishesMidScan(t *testing.T) {
+	dir := t.TempDir()
+	fm, lh := newTestFilterManager(t, dir)
+
+	oldPath := filepath.Join(dir, `test.log`)
+	newPath := filepath.Join(dir, `test.1.log`)
+	victim := filepath.Join(dir, `test-old.log`) // sorts before both names above
+	cnt, _, err := writeLines(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(victim, []byte("old\n"), 0660); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fm.LoadFile(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	waitForCount(t, lh, cnt)
+	fm.mtx.Lock()
+	orig := fm.followers[FileName{BaseName: bName, FilePath: oldPath}]
+	fm.mtx.Unlock()
+
+	// delete the victim between the directory listing and its ID lookup
+	fileIdLookup = func(p string) (FileId, error) {
+		if p == victim {
+			os.Remove(victim)
+		}
+		return getFileIdFromName(p)
+	}
+	t.Cleanup(func() { fileIdLookup = getFileIdFromName })
+
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.RenameFollower(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(victim); !os.IsNotExist(err) {
+		t.Fatal("victim file was not deleted during the lookup")
+	}
+	// the watcher sends a Create event for the new name after the rename
+	if _, err := fm.NewFollower(newPath); err != nil {
+		t.Fatal(err)
+	}
+	fm.mtx.Lock()
+	cur, n := fm.followers[FileName{BaseName: bName, FilePath: newPath}], len(fm.followers)
+	fm.mtx.Unlock()
+	if orig == nil || cur != orig || n != 1 {
+		t.Fatalf("original follower was not kept under the new name (%d followers)", n)
+	}
+	// belt and braces: give a wrongly restarted follower time to re-read
+	time.Sleep(250 * time.Millisecond)
+	if got := lh.Count(); got != cnt {
+		t.Fatalf("renamed file was re-read: got %d lines, want %d", got, cnt)
+	}
+}
+
+// In a recursive watch every subdirectory filter shares the config name, and filters
+// for deleted subdirectories stay registered. Failing to list one of those must not
+// drop the follower of a file renamed in another subdirectory.
+func TestRenameFollowerWithDeletedSiblingDir(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, `a`)
+	dirB := filepath.Join(root, `b`)
+	for _, d := range []string{dirA, dirB} {
+		if err := os.Mkdir(d, 0770); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fm, err := NewFilterManager(filepath.Join(t.TempDir(), `state`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fm.Close() })
+	lh := newSafeTrackingLH()
+	for _, d := range []string{root, dirA, dirB} {
+		if err := fm.AddFilter(bName, d, []string{`test*`}, lh, FollowerEngineConfig{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldPath := filepath.Join(dirB, `test.log`)
+	newPath := filepath.Join(dirB, `test.1.log`)
+	cnt, _, err := writeLines(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fm.LoadFile(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	waitForCount(t, lh, cnt)
+	fm.mtx.Lock()
+	orig := fm.followers[FileName{BaseName: bName, FilePath: oldPath}]
+	fm.mtx.Unlock()
+
+	if err := os.Remove(dirA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.RenameFollower(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	// the watcher sends a Create event for the new name after the rename
+	if _, err := fm.NewFollower(newPath); err != nil {
+		t.Fatal(err)
+	}
+	fm.mtx.Lock()
+	cur := fm.followers[FileName{BaseName: bName, FilePath: newPath}]
+	fm.mtx.Unlock()
+	if orig == nil || cur != orig {
+		t.Fatal("original follower was not kept under the new name")
+	}
+	time.Sleep(250 * time.Millisecond)
+	if got := lh.Count(); got != cnt {
+		t.Fatalf("renamed file was re-read: got %d lines, want %d", got, cnt)
+	}
+}
+
+// At Max-Files-Watched, re-adding a file that is already followed must not evict anything.
+func TestAddFollowerAlreadyFollowedAtCap(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	fm.SetMaxFilesWatched(2)
+
+	a := filepath.Join(dir, `testa`)
+	b := filepath.Join(dir, `testb`)
+	for _, p := range []string{a, b} {
+		if err := os.WriteFile(p, nil, 0660); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fm.LoadFile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fm.Followed() != 2 {
+		t.Fatalf("expected 2 followers, have %d", fm.Followed())
+	}
+
+	fm.mtx.Lock()
+	before := map[FileName]*follower{}
+	for k, v := range fm.followers {
+		before[k] = v
+	}
+	stid := FileName{BaseName: bName, FilePath: a}
+	err := fm.addFollower(FollowerConfig{
+		BaseName: bName,
+		FilePath: a,
+		State:    fm.states[stid],
+		Handler:  fm.filters[0].lh,
+	})
+	after := fm.followers
+	fm.mtx.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(after) != len(before) {
+		t.Fatalf("follower count changed from %d to %d", len(before), len(after))
+	}
+	for k, v := range before {
+		if after[k] != v {
+			t.Fatalf("follower for %s was evicted or replaced", k.FilePath)
+		}
+	}
+}
+
+// One unreadable file must not stop the other files from being followed at startup.
+func TestLoadFileListSkipsUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	fm.SetMaxFilesWatched(10)
+
+	var lst []watchedFile
+	for _, n := range []string{`testa`, `testb`, `testc`} {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, []byte("line\n"), 0660); err != nil {
+			t.Fatal(err)
+		}
+		lst = append(lst, watchedFile{pth: p})
+	}
+	bad := lst[1].pth
+	makeUnreadable(t, bad)
+
+	if err := fm.LoadFileList(lst); err != nil {
+		t.Fatal(err)
+	}
+	for _, wf := range lst {
+		if watched := fm.IsWatched(wf.pth); watched != (wf.pth != bad) {
+			t.Fatalf("%s: watched = %v", wf.pth, watched)
+		}
+	}
+}
