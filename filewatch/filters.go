@@ -26,6 +26,9 @@ const (
 	RENAME_COUNT_MAX = 128
 )
 
+// fileIdLookup is how findFileId reads file IDs; tests swap it to delete files mid-scan.
+var fileIdLookup = getFileIdFromName
+
 type filter struct {
 	FollowerEngineConfig
 	bname string //name given to the config file
@@ -307,33 +310,26 @@ func (f *FilterManager) nolockRemoveFollower(fpath string, purgeState bool) (rem
 	return
 }
 
-// walk the directory looking for files, pull the file ID and check if it matches the current file ID
+// list the base directory looking for files, pull the file ID and check if it matches the current file ID
 func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p string, ok bool, err error) {
-	var lid FileId
-	//walk the the directory
-	err = filepath.Walk(base, func(fpath string, fi os.FileInfo, lerr error) (rerr error) {
-		if lerr != nil || fi == nil || ok || !fi.Mode().IsRegular() {
-			//is fi is nil then the file isn't there and we can continue
-			return
-		}
-
-		if filepath.Dir(fpath) != base {
-			return
-		}
-
-		//check if the file matches any filters
-		if f.matchFile(mtchs, filepath.Base(fpath)) {
-			//matches the filter, see if it matches the ID
-			if lid, rerr = getFileIdFromName(fpath); rerr != nil {
-				return
-			}
-			if lid == id {
-				p = fpath
-				ok = true
-			}
-		}
+	var ents []os.DirEntry
+	if ents, err = os.ReadDir(base); err != nil {
 		return
-	})
+	}
+	for _, ent := range ents {
+		if !ent.Type().IsRegular() || !f.matchFile(mtchs, ent.Name()) {
+			continue
+		}
+		fpath := filepath.Join(base, ent.Name())
+		// a file can vanish or be locked between the listing and here; skip it rather than abort the lookup
+		lid, lerr := fileIdLookup(fpath)
+		if lerr != nil {
+			continue
+		}
+		if lid == id {
+			return fpath, true, nil
+		}
+	}
 	return
 }
 
@@ -457,7 +453,6 @@ func (f *FilterManager) NewFollower(fpath string) (bool, error) {
 // addFollower gets a new follower, adds it to our list, and launches its routine
 // the caller MUST hold the lock
 func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
-	f.expungeOldFiles()
 	stid := FileName{
 		BaseName: fcfg.BaseName,
 		FilePath: fcfg.FilePath,
@@ -505,6 +500,8 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 		fl.Close()
 		return err
 	}
+	// only make room once the new follower is running; it isn't in the map yet, so it can't be evicted
+	f.expungeOldFiles()
 	f.followers[stid] = fl
 	// re-register the state; replacing an old follower above deleted it
 	f.states[stid] = fcfg.State
@@ -772,6 +769,8 @@ func (f *FilterManager) LoadFile(fpath string) (bool, error) {
 	return ok, nil
 }
 
+// LoadFileList starts followers for the listed files. A file that can't be followed
+// is logged and skipped, so one bad file doesn't stop the rest.
 func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
@@ -790,9 +789,8 @@ func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 		lst = lst[len(lst)-n:] // list is oldest first, keep the newest
 	}
 	for _, wf := range lst {
-		var err error
-		if _, err = f.launchFollowers(wf.pth, false); err != nil {
-			return err
+		if _, err := f.launchFollowers(wf.pth, false); err != nil {
+			f.logger.Error("failed to follow file", log.KV("path", wf.pth), log.KVErr(err))
 		}
 	}
 	return nil
