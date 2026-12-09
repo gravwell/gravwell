@@ -26,7 +26,7 @@ func TestPackSavedQuerySuggestedTimeframe(t *testing.T) {
 		want string
 	}{
 		{"null", types.Nullable[types.Timeframe]{}, `"SuggestedTimeframe":null`},
-		{"range", types.NewNullable(types.Timeframe{Kind: types.TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: &losAngeles}),
+		{"range", types.NewNullable(types.Timeframe{Kind: types.TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: types.NewNullable(losAngeles)}),
 			`"SuggestedTimeframe":{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":"America/Los_Angeles"}`},
 		{"preview", types.NewNullable(types.Timeframe{Kind: types.TimeframeKindPreview}), `"SuggestedTimeframe":{"Kind":"preview"}`},
 	}

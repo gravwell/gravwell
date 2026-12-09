@@ -462,7 +462,7 @@ type SearchLaunchInfo struct {
 
 	// Timeframe is the Timeframe the search was launched with, as sent. Null if the
 	// launch did not send one.
-	Timeframe *Timeframe
+	Timeframe Nullable[Timeframe]
 }
 
 // HasNoExpiration reports whether the search has no expiration.

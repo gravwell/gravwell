@@ -19,7 +19,7 @@ import (
 
 var (
 	losAngeles    = "America/Los_Angeles"
-	rangeTF       = types.Timeframe{Kind: types.TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: &losAngeles}
+	rangeTF       = types.Timeframe{Kind: types.TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: types.NewNullable(losAngeles)}
 	rangeTFJSON   = `{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":"America/Los_Angeles"}`
 	previewTF     = types.Timeframe{Kind: types.TimeframeKindPreview}
 	previewTFJSON = `{"Kind":"preview"}`
