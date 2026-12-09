@@ -29,7 +29,7 @@ var (
 	ErrInvalidId   = errors.New("invalid KitItem ID")
 )
 
-// KitConfigMacroCreate is the subset of KitConfigMacro used when issuing a KitBuildRequest.
+// KitConfigMacroCreate is used to create new config macros via KitBuildRequest.
 type KitConfigMacroCreate struct {
 	MacroName    string // The name of the macro which will be created
 	Description  string // a verbose description of what this *does*
@@ -173,7 +173,48 @@ type KitEmbeddedItem struct {
 	Content []byte //the actual contents of the item e.g. a license
 }
 
-// KitBuildRequest is used to request a kit be built
+// KitBuildInput is used to request a kit be built.
+// The webserver stores it as a KitBuildRequest under the ID of the built kit.
+type KitBuildInput struct {
+	Name       string // the kit's name
+	KitID      string
+	Readme     string
+	KitVersion int
+
+	Description Optional[string]   `json:",omitzero"` // the kit's description
+	Labels      Optional[[]string] `json:",omitzero"`
+	OwnerID     Optional[int32]    `json:",omitzero"` // owner of the stored KitBuildRequest; omitted means caller
+	Readers     Optional[ACL]      `json:",omitzero"` // who can read the stored KitBuildRequest
+	Writers     Optional[ACL]      `json:",omitzero"` // who can write the stored KitBuildRequest
+
+	MinVersion            CanonicalVersion                  `json:",omitzero"` // defaults to 6.0.0
+	MaxVersion            Optional[CanonicalVersion]        `json:",omitzero"`
+	Dashboards            []string                          `json:",omitempty"`
+	Templates             []string                          `json:",omitempty"`
+	Actionables           []string                          `json:",omitempty"`
+	Resources             []string                          `json:",omitempty"`
+	ScheduledSearches     []string                          `json:",omitempty"`
+	ScheduledScripts      []string                          `json:",omitempty"`
+	Flows                 []string                          `json:",omitempty"`
+	Macros                []string                          `json:",omitempty"`
+	Extractors            []string                          `json:",omitempty"`
+	Files                 []string                          `json:",omitempty"`
+	SavedQueries          []string                          `json:",omitempty"`
+	Playbooks             []string                          `json:",omitempty"`
+	Alerts                []string                          `json:",omitempty"`
+	Agents                []string                          `json:",omitempty"`
+	AgentSkills           []string                          `json:",omitempty"`
+	EmbeddedItems         []KitEmbeddedItem                 `json:",omitempty"`
+	Icon                  Optional[string]                  `json:",omitzero"`
+	Banner                Optional[string]                  `json:",omitzero"`
+	Cover                 Optional[string]                  `json:",omitzero"`
+	Dependencies          []KitDependency                   `json:",omitempty"`
+	ConfigMacros          []KitConfigMacroCreate            `json:",omitempty"`
+	AutomationDeployRules map[string]AutomationDeployConfig `json:",omitempty"`
+}
+
+// KitBuildRequest is the stored record of a kit build.
+// Its ID is also the ID used to download the built kit.
 type KitBuildRequest struct {
 	CommonFields
 	KitID                 string
@@ -181,38 +222,31 @@ type KitBuildRequest struct {
 	KitVersion            int
 	MinVersion            CanonicalVersion
 	MaxVersion            CanonicalVersion
-	Dashboards            []string          `json:",omitempty"`
-	Templates             []string          `json:",omitempty"`
-	Actionables           []string          `json:",omitempty"`
-	Resources             []string          `json:",omitempty"`
-	ScheduledSearches     []string          `json:",omitempty"`
-	ScheduledScripts      []string          `json:",omitempty"`
-	Flows                 []string          `json:",omitempty"`
-	Macros                []string          `json:",omitempty"`
-	Extractors            []string          `json:",omitempty"`
-	Files                 []string          `json:",omitempty"`
-	SavedQueries          []string          `json:",omitempty"`
-	Playbooks             []string          `json:",omitempty"`
-	Alerts                []string          `json:",omitempty"`
-	Agents                []string          `json:",omitempty"`
-	AgentSkills           []string          `json:",omitempty"`
-	EmbeddedItems         []KitEmbeddedItem `json:",omitempty"`
-	Icon                  string            `json:",omitempty"`
-	Banner                string            `json:",omitempty"`
-	Cover                 string            `json:",omitempty"`
-	Dependencies          []KitDependency   `json:",omitempty"`
+	Dashboards            []string
+	Templates             []string
+	Actionables           []string
+	Resources             []string
+	ScheduledSearches     []string
+	ScheduledScripts      []string
+	Flows                 []string
+	Macros                []string
+	Extractors            []string
+	Files                 []string
+	SavedQueries          []string
+	Playbooks             []string
+	Alerts                []string
+	Agents                []string
+	AgentSkills           []string
+	EmbeddedItems         []KitEmbeddedItem
+	Icon                  string
+	Banner                string
+	Cover                 string
+	Dependencies          []KitDependency
 	ConfigMacros          []KitConfigMacroCreate
 	AutomationDeployRules map[string]AutomationDeployConfig
-	BuildDate             time.Time
 }
 
 type KitBuildRequestListResponse = ListResponse[KitBuildRequest]
-
-type KitBuildResponse struct {
-	ID      string
-	Size    int64
-	OwnerID int32
-}
 
 func (ps *KitState) UpdateItem(name string, tp KitAssetType, id string) error {
 	for i := range ps.Items {
@@ -253,100 +287,100 @@ func (ps *KitState) RemoveItem(name string, tp KitAssetType) error {
 	return errors.New("not found")
 }
 
-func (pbr *KitBuildRequest) validateReferencedFile(val, name string) error {
-	if !slices.Contains(pbr.Files, val) {
+func (kbi *KitBuildInput) validateReferencedFile(val, name string) error {
+	if !slices.Contains(kbi.Files, val) {
 		return fmt.Errorf("The %s file ID %s is not included in the kit", name, val)
 	}
 	return nil
 }
 
-func (pbr *KitBuildRequest) Validate() error {
-	if pbr.KitID = strings.TrimSpace(pbr.KitID); len(pbr.KitID) == 0 {
+// Validate checks the kbi's inputs, erroring on bad user input and defaulting some missing fields.
+//
+// NOTE: Checks are performed locally; does not check the validity of IDs
+func (kbi *KitBuildInput) Validate() error {
+	if kbi.KitID = strings.TrimSpace(kbi.KitID); len(kbi.KitID) == 0 {
 		return errors.New("empty KitID")
 	}
-	if !isLetterNumberPeriod(pbr.KitID) {
+	if !isLetterNumberPeriod(kbi.KitID) {
 		return errors.New("invalid KitID")
 	}
-	if pbr.Name = strings.TrimSpace(pbr.Name); len(pbr.Name) == 0 {
+	if kbi.Name = strings.TrimSpace(kbi.Name); len(kbi.Name) == 0 {
 		return errors.New("empty Name")
 	}
-	if pbr.Version == 0 {
-		pbr.Version = 1
-	}
-	// if it's not set at all, just set it
-	if !pbr.MinVersion.Enabled() {
-		pbr.MinVersion = CanonicalVersion{Major: 6}
-	} else if pbr.MinVersion.Major < 6 {
+	// if min version is not set, default it to 6.0
+	if !kbi.MinVersion.Enabled() {
+		kbi.MinVersion = CanonicalVersion{Major: 6}
+	} else if kbi.MinVersion.Major < 6 {
 		// if it's set but too old, error
 		return errors.New("MinVersion on newly-built kits must now exceed 6.0.0")
 	}
-	if pbr.MaxVersion.Enabled() && pbr.MinVersion.Compare(pbr.MaxVersion) < 0 {
+	if kbi.MaxVersion.Value().Enabled() && kbi.MinVersion.Compare(kbi.MaxVersion.Value()) < 0 {
 		return errors.New("MaxVersion must exceed MinVersion")
 	}
-	if slices.Contains(pbr.Dashboards, "") {
+	if slices.Contains(kbi.Dashboards, "") {
 		return errors.New("empty dashboard ID")
 	}
-	for i := range pbr.Resources {
-		pbr.Resources[i] = strings.TrimSpace(pbr.Resources[i]) //clean it
+	for i := range kbi.Resources {
+		kbi.Resources[i] = strings.TrimSpace(kbi.Resources[i]) //clean it
 	}
-	if slices.Contains(pbr.ScheduledSearches, "") {
+	if slices.Contains(kbi.ScheduledSearches, "") {
 		return fmt.Errorf("empty scheduled search ID")
 	}
-	if slices.Contains(pbr.ScheduledScripts, "") {
+	if slices.Contains(kbi.ScheduledScripts, "") {
 		return fmt.Errorf("empty scheduled script ID")
 	}
-	if slices.Contains(pbr.Flows, "") {
+	if slices.Contains(kbi.Flows, "") {
 		return fmt.Errorf("empty flow ID")
 	}
-	if slices.Contains(pbr.Macros, "") {
+	if slices.Contains(kbi.Macros, "") {
 		return errors.New("invalid macro ID")
 	}
-	if slices.Contains(pbr.Templates, "") {
+	if slices.Contains(kbi.Templates, "") {
 		return errors.New("invalid template ID")
 	}
-	if slices.Contains(pbr.Actionables, "") {
+	if slices.Contains(kbi.Actionables, "") {
 		return errors.New("invalid actionable ID")
 	}
-	if slices.Contains(pbr.Files, "") {
+	if slices.Contains(kbi.Files, "") {
 		return errors.New("invalid file ID")
 	}
-	if slices.Contains(pbr.Playbooks, "") {
+	if slices.Contains(kbi.Playbooks, "") {
 		return errors.New("empty playbook ID")
 	}
-	if slices.Contains(pbr.Alerts, "") {
+	if slices.Contains(kbi.Alerts, "") {
 		return errors.New("empty alert ID")
 	}
-	if slices.Contains(pbr.Agents, "") {
+	if slices.Contains(kbi.Agents, "") {
 		return errors.New("empty agent ID")
 	}
-	if slices.Contains(pbr.AgentSkills, "") {
+	if slices.Contains(kbi.AgentSkills, "") {
 		return errors.New("empty agent skill ID")
 	}
 
-	if pbr.Icon != `` {
-		if err := pbr.validateReferencedFile(pbr.Icon, `Icon`); err != nil {
+	if kbi.Icon.Value() != `` {
+		if err := kbi.validateReferencedFile(kbi.Icon.Value(), `Icon`); err != nil {
 			return err
 		}
 	}
-	if pbr.Banner != `` {
-		if err := pbr.validateReferencedFile(pbr.Banner, `Banner`); err != nil {
+	if kbi.Banner.Value() != `` {
+		if err := kbi.validateReferencedFile(kbi.Banner.Value(), `Banner`); err != nil {
 			return err
 		}
 	}
-	if pbr.Cover != `` {
-		if err := pbr.validateReferencedFile(pbr.Cover, `Cover`); err != nil {
+	if kbi.Cover.Value() != `` {
+		if err := kbi.validateReferencedFile(kbi.Cover.Value(), `Cover`); err != nil {
 			return err
 		}
 	}
 	idMp := map[KitDependency]es{}
-	for _, dp := range pbr.Dependencies {
+	for _, dp := range kbi.Dependencies {
 		if _, ok := idMp[dp]; ok {
 			return fmt.Errorf("dependency %s %d is duplicated", dp.KitID, dp.MinVersion)
 		}
 		idMp[dp] = empty
 	}
 
-	for _, emb := range pbr.EmbeddedItems {
+	for _, emb := range kbi.EmbeddedItems {
 		if len(emb.Name) == 0 {
 			return errors.New("missing name on embedded item")
 		} else if len(emb.Type) == 0 {
@@ -356,7 +390,7 @@ func (pbr *KitBuildRequest) Validate() error {
 		}
 	}
 
-	kitItemCount := len(pbr.Dashboards) + len(pbr.Templates) + len(pbr.Actionables) + len(pbr.Resources) + len(pbr.ScheduledSearches) + len(pbr.ScheduledScripts) + len(pbr.Flows) + len(pbr.Macros) + len(pbr.Extractors) + len(pbr.Files) + len(pbr.SavedQueries) + len(pbr.Playbooks) + len(pbr.Alerts) + len(pbr.Agents) + len(pbr.AgentSkills)
+	kitItemCount := len(kbi.Dashboards) + len(kbi.Templates) + len(kbi.Actionables) + len(kbi.Resources) + len(kbi.ScheduledSearches) + len(kbi.ScheduledScripts) + len(kbi.Flows) + len(kbi.Macros) + len(kbi.Extractors) + len(kbi.Files) + len(kbi.SavedQueries) + len(kbi.Playbooks) + len(kbi.Alerts) + len(kbi.Agents) + len(kbi.AgentSkills)
 	if kitItemCount == 0 {
 		return errors.New("build request does not contain any items")
 	}
