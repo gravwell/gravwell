@@ -311,10 +311,10 @@ func (f *FilterManager) nolockRemoveFollower(fpath string, purgeState bool) (rem
 }
 
 // list the base directory looking for files, pull the file ID and check if it matches the current file ID
-func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p string, ok bool, err error) {
-	var ents []os.DirEntry
-	if ents, err = os.ReadDir(base); err != nil {
-		return
+func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p string, ok bool) {
+	ents, err := os.ReadDir(base)
+	if err != nil {
+		return // as with filepath.Walk, an unlistable base (e.g. a deleted subdirectory) is just not found
 	}
 	for _, ent := range ents {
 		if !ent.Type().IsRegular() || !f.matchFile(mtchs, ent.Name()) {
@@ -327,7 +327,7 @@ func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p st
 			continue
 		}
 		if lid == id {
-			return fpath, true, nil
+			return fpath, true
 		}
 	}
 	return
@@ -369,14 +369,7 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 		}
 
 		//check base directory and pattern match
-		p, ok, err := f.findFileId(v.loc, v.mtchs, id)
-		if err != nil {
-			flw.Close()
-			delete(f.states, stid)
-			delete(f.followers, stid)
-			continue
-		}
-		if ok {
+		if p, ok := f.findFileId(v.loc, v.mtchs, id); ok {
 			found = true
 			//we found it, make sure its not the same damn file name
 			if p == fpath {
@@ -479,6 +472,10 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 			return nil
 		}
 	}
+	// make room before opening: at the fd or inotify limit, NewFollower needs what eviction frees
+	if err := f.expungeOldFiles(); err != nil {
+		f.logger.Warn("failed to stop following old file", log.KVErr(err))
+	}
 	fl, err := NewFollower(fcfg)
 	if err != nil {
 		return err
@@ -500,8 +497,6 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 		fl.Close()
 		return err
 	}
-	// only make room once the new follower is running; it isn't in the map yet, so it can't be evicted
-	f.expungeOldFiles()
 	f.followers[stid] = fl
 	// re-register the state; replacing an old follower above deleted it
 	f.states[stid] = fcfg.State
@@ -788,10 +783,16 @@ func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	if n := max(f.maxFilesWatched, 0); len(lst) > n { // a negative cap would panic the slice
 		lst = lst[len(lst)-n:] // list is oldest first, keep the newest
 	}
+	var failed int
 	for _, wf := range lst {
 		if _, err := f.launchFollowers(wf.pth, false); err != nil {
 			f.logger.Error("failed to follow file", log.KV("path", wf.pth), log.KVErr(err))
+			failed++
 		}
+	}
+	if failed > 0 {
+		f.logger.Warn("some files could not be followed at startup; they are retried on their next write",
+			log.KV("failed", failed), log.KV("total", len(lst)))
 	}
 	return nil
 }

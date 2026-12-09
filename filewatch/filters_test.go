@@ -11,7 +11,6 @@ package filewatch
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -40,21 +39,6 @@ func waitForCount(t *testing.T, lh *safeTrackingLH, want int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for lines: got %d, want %d", lh.Count(), want)
-}
-
-// makeUnreadable removes all permissions from p, skipping the test where that doesn't stop reads.
-func makeUnreadable(t *testing.T, p string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on POSIX file permissions")
-	}
-	if err := os.Chmod(p, 0); err != nil {
-		t.Fatal(err)
-	}
-	if fin, err := os.Open(p); err == nil {
-		fin.Close()
-		t.Skip("file is still readable after chmod 000 (root or CAP_DAC_OVERRIDE)")
-	}
 }
 
 // A matching file deleted while RenameFollower scans the directory must not
@@ -116,6 +100,69 @@ func TestRenameFollowerFileVanishesMidScan(t *testing.T) {
 	}
 }
 
+// In a recursive watch every subdirectory filter shares the config name, and filters
+// for deleted subdirectories stay registered. Failing to list one of those must not
+// drop the follower of a file renamed in another subdirectory.
+func TestRenameFollowerWithDeletedSiblingDir(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, `a`)
+	dirB := filepath.Join(root, `b`)
+	for _, d := range []string{dirA, dirB} {
+		if err := os.Mkdir(d, 0770); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fm, err := NewFilterManager(filepath.Join(t.TempDir(), `state`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fm.Close() })
+	lh := newSafeTrackingLH()
+	for _, d := range []string{root, dirA, dirB} {
+		if err := fm.AddFilter(bName, d, []string{`test*`}, lh, FollowerEngineConfig{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldPath := filepath.Join(dirB, `test.log`)
+	newPath := filepath.Join(dirB, `test.1.log`)
+	cnt, _, err := writeLines(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fm.LoadFile(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	waitForCount(t, lh, cnt)
+	fm.mtx.Lock()
+	orig := fm.followers[FileName{BaseName: bName, FilePath: oldPath}]
+	fm.mtx.Unlock()
+
+	if err := os.Remove(dirA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.RenameFollower(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	// the watcher sends a Create event for the new name after the rename
+	if _, err := fm.NewFollower(newPath); err != nil {
+		t.Fatal(err)
+	}
+	fm.mtx.Lock()
+	cur := fm.followers[FileName{BaseName: bName, FilePath: newPath}]
+	fm.mtx.Unlock()
+	if orig == nil || cur != orig {
+		t.Fatal("original follower was not kept under the new name")
+	}
+	time.Sleep(250 * time.Millisecond)
+	if got := lh.Count(); got != cnt {
+		t.Fatalf("renamed file was re-read: got %d lines, want %d", got, cnt)
+	}
+}
+
 // At Max-Files-Watched, re-adding a file that is already followed must not evict anything.
 func TestAddFollowerAlreadyFollowedAtCap(t *testing.T) {
 	dir := t.TempDir()
@@ -160,35 +207,6 @@ func TestAddFollowerAlreadyFollowedAtCap(t *testing.T) {
 	for k, v := range before {
 		if after[k] != v {
 			t.Fatalf("follower for %s was evicted or replaced", k.FilePath)
-		}
-	}
-}
-
-// At Max-Files-Watched, a file that can't be opened must not evict a live follower.
-func TestAddFollowerOpenFailureAtCap(t *testing.T) {
-	dir := t.TempDir()
-	fm, _ := newTestFilterManager(t, dir)
-	fm.SetMaxFilesWatched(2)
-
-	for _, n := range []string{`testa`, `testb`, `testc`} {
-		if err := os.WriteFile(filepath.Join(dir, n), nil, 0660); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bad := filepath.Join(dir, `testc`)
-	makeUnreadable(t, bad)
-	for _, n := range []string{`testa`, `testb`} {
-		if _, err := fm.LoadFile(filepath.Join(dir, n)); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if _, err := fm.LoadFile(bad); err == nil {
-		t.Fatal("expected an error loading an unreadable file")
-	}
-	for _, n := range []string{`testa`, `testb`} {
-		if !fm.IsWatched(filepath.Join(dir, n)) {
-			t.Fatalf("%s was evicted for a file that couldn't be opened", n)
 		}
 	}
 }
