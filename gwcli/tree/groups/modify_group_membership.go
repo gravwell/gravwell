@@ -25,9 +25,9 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/listitem"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
-	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/treeutils"
 	"github.com/gravwell/gravwell/v4/ingest/log"
@@ -68,11 +68,6 @@ type membershipChanges struct {
 func modGroupUsers(use, short, long string, aliases []string, add bool) action.Pair {
 	pair := action.NewPair(treeutils.GenerateAction(use, short, long,
 		func(c *cobra.Command, args []string) error {
-			x, err := c.Flags().GetBool(ft.NoInteractive.Name())
-			if err != nil {
-				clilog.GetFlag(err)
-			}
-
 			givenUIDs, err := c.Flags().GetUintSlice("uid")
 			if err != nil {
 				clilog.GetFlag(err)
@@ -82,7 +77,7 @@ func modGroupUsers(use, short, long string, aliases []string, add bool) action.P
 				clilog.GetFlag(err)
 			}
 			if len(givenUIDs) < 1 || len(givenGIDs) < 1 {
-				if x { // if we are in no-interactive, this is fatal
+				if !state.Interactive() { // if we are in no-interactive, this is fatal
 					return errors.New("you must specify at least one group (--gid) and at least one user (--uid)")
 				}
 				return mother.Spawn(c.Root(), c, args)
