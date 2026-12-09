@@ -64,7 +64,7 @@ type FollowerConfig struct {
 
 type follower struct {
 	FileName
-	filterId int
+	filterId int // index into FilterManager.filters, guarded by its lock
 	id       FileId
 	lnr      Reader
 	state    *int64
