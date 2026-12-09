@@ -32,8 +32,8 @@ func TestPackSavedQuerySuggestedTimeframe(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sq := types.SavedQuery{Query: "tag=gravwell", SuggestedTimeframe: tt.tf}
-			sq.Name = "saved query"
+			sq := types.SavedQuery{Query: "tag=gravwell", SuggestedTimeframe: tt.tf,
+				Name: "saved query"}
 
 			packed := PackSavedQuery(sq)
 			if err := packed.Validate(); err != nil {
