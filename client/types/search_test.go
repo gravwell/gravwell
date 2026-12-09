@@ -591,8 +591,8 @@ func TestSearchInfoEmbedsSummaryFlat(t *testing.T) {
 			UserQuery:       "tag=foo",
 			AttachedClients: 2,
 			State:           SearchState{Status: SearchStatusRunning},
+			ItemCount:       7,
 		},
-		ItemCount:   7,
 		ResultsKind: ResultsKindTable,
 	}
 	b, err := json.Marshal(si)
@@ -616,7 +616,7 @@ func TestSearchInfoEmbedsSummaryFlat(t *testing.T) {
 	if err := json.Unmarshal(b, &sum); err != nil {
 		t.Fatal(err)
 	}
-	if sum.ID != "sid" || sum.UserQuery != "tag=foo" || sum.AttachedClients != 2 || sum.State.Status != SearchStatusRunning {
+	if sum.ID != "sid" || sum.UserQuery != "tag=foo" || sum.AttachedClients != 2 || sum.State.Status != SearchStatusRunning || sum.ItemCount != 7 {
 		t.Fatalf("SearchSummary decoded as %+v", sum)
 	}
 }

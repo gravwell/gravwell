@@ -351,8 +351,8 @@ type AttachSearchResponse struct {
 }
 
 // SearchSummary is a search as the search list (POST /api/list/searches)
-// returns it: its query, state, timing and launch info. [SearchInfo] embeds
-// it and has the rest.
+// returns it: its query, state, timing, launch info, item count and storage
+// sizes. [SearchInfo] embeds it and has the rest.
 type SearchSummary struct {
 	CommonFields
 
@@ -365,6 +365,10 @@ type SearchSummary struct {
 	Import          ImportInfo       //information attached if this search is saved and from an external import
 	State           SearchState      // live in-memory lifecycle state of the search (active/attached/dormant/saving/pending)
 	AttachedClients int              // number of clients currently attached to this search
+	ItemCount       int64            //How many items have been stored
+	StoreSize       int64            //size of the main storage file
+	IndexSize       int64            //size of an extra index file
+	StoredData      int64            // StoreSize + IndexSize, combined for convenience
 }
 
 // SearchInfo contains everything about a search: the [SearchSummary] fields,
@@ -374,9 +378,6 @@ type SearchInfo struct {
 
 	StartRange time.Time      //start time range
 	EndRange   time.Time      //end time range
-	StoreSize  int64          //size of the main storage file
-	IndexSize  int64          //size of an extra index file
-	ItemCount  int64          //How many items have been stored
 	Metadata   jsontext.Value `json:",omitempty"` //additional metadata associated with a search
 	NoHistory  bool           // set to true if this search was launched with the "no history" flag, typically means it is an automated search.
 	Background bool           // set to true if this search has been marked as backgrounded.
@@ -408,8 +409,6 @@ type SearchInfo struct {
 
 	// The webserver which owns the search
 	Webserver string
-
-	StoredData int64 // StoreSize + IndexSize, combined for convenience
 }
 
 // SearchSummaryListResponse is a page of the search list.

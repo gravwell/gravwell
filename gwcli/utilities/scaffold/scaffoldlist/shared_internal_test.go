@@ -100,7 +100,7 @@ func TestSearchSummaryPrefixCloaked(t *testing.T) {
 	for alias, dq := range map[string]string{
 		"ID":          "SearchSummary.CommonFields.ID",
 		"UserQuery":   "SearchSummary.UserQuery",
-		"ItemCount":   "ItemCount",
+		"ItemCount":   "SearchSummary.ItemCount",
 		"ResultsKind": "ResultsKind",
 	} {
 		if got := la.aliasToDQ[alias]; got != dq {
