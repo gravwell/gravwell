@@ -240,6 +240,118 @@ func TestLoadFileListSkipsUnreadableFile(t *testing.T) {
 	}
 }
 
+// writeTestList creates empty files in dir and returns them as a startup list, oldest first.
+func writeTestList(t *testing.T, dir string, names ...string) (lst []watchedFile) {
+	t.Helper()
+	for _, n := range names {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, nil, 0660); err != nil {
+			t.Fatal(err)
+		}
+		lst = append(lst, watchedFile{pth: p})
+	}
+	return
+}
+
+func followerSet(fm *FilterManager) map[FileName]bool {
+	fm.mtx.Lock()
+	defer fm.mtx.Unlock()
+	r := map[FileName]bool{}
+	for k := range fm.followers {
+		r[k] = true
+	}
+	return r
+}
+
+// An unreadable file among the newest Max-Files-Watched gives its slot to the next older file.
+func TestLoadFileListReplacesUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	fm.SetMaxFilesWatched(2)
+	lst := writeTestList(t, dir, `testa`, `testb`, `testc`, `testd`)
+	makeUnreadable(t, lst[3].pth)
+
+	if err := fm.LoadFileList(lst); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{false, true, true, false} {
+		if got := fm.IsWatched(lst[i].pth); got != want {
+			t.Fatalf("%s: watched = %v, want %v", lst[i].pth, got, want)
+		}
+	}
+}
+
+// A file matching two filters takes two slots: startup must stay under the cap and not evict its own followers.
+func TestLoadFileListMultipleFiltersStaysUnderCap(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	const other = `other`
+	if err := fm.AddFilter(other, dir, []string{`test[cd]`}, newSafeTrackingLH(), FollowerEngineConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	fm.SetMaxFilesWatched(3)
+	lst := writeTestList(t, dir, `testa`, `testb`, `testc`, `testd`)
+
+	if err := fm.LoadFileList(lst); err != nil {
+		t.Fatal(err)
+	}
+	// testd takes 2 slots; testc needs 2 but only 1 is left, so testb gets it
+	want := map[FileName]bool{
+		{BaseName: bName, FilePath: lst[3].pth}: true,
+		{BaseName: other, FilePath: lst[3].pth}: true,
+		{BaseName: bName, FilePath: lst[1].pth}: true,
+	}
+	got := followerSet(fm)
+	if len(got) != len(want) {
+		t.Fatalf("got %d followers %v, want %v", len(got), got, want)
+	}
+	for k := range want {
+		if !got[k] {
+			t.Fatalf("missing follower %v; have %v", k, got)
+		}
+	}
+}
+
+// After startup, the first eviction must drop the oldest startup file, not the newest.
+func TestLoadFileListEvictsOldestFirst(t *testing.T) {
+	dir := t.TempDir()
+	fm, _ := newTestFilterManager(t, dir)
+	fm.SetMaxFilesWatched(3)
+	lst := writeTestList(t, dir, `testa`, `testb`, `testc`, `testd`)
+	if err := fm.LoadFileList(lst); err != nil {
+		t.Fatal(err)
+	}
+
+	newest := writeTestList(t, dir, `teste`)[0].pth
+	if _, err := fm.NewFollower(newest); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{false, false, true, true} {
+		if got := fm.IsWatched(lst[i].pth); got != want {
+			t.Fatalf("%s: watched = %v, want %v", lst[i].pth, got, want)
+		}
+	}
+	if !fm.IsWatched(newest) {
+		t.Fatalf("%s is not watched", newest)
+	}
+}
+
+// Max-Files-Watched <= 0 means no cap, as in expungeOldFiles.
+func TestLoadFileListNoCap(t *testing.T) {
+	for _, max := range []int{0, -1} {
+		dir := t.TempDir()
+		fm, _ := newTestFilterManager(t, dir)
+		fm.SetMaxFilesWatched(max)
+		lst := writeTestList(t, dir, `testa`, `testb`, `testc`)
+		if err := fm.LoadFileList(lst); err != nil {
+			t.Fatal(err)
+		}
+		if n := fm.Followed(); n != len(lst) {
+			t.Fatalf("max %d: following %d files, want %d", max, n, len(lst))
+		}
+	}
+}
+
 var errTestFollower = errors.New("test: follower failed")
 
 // failFollowers makes followers for filter bname fail while the returned flag is set.
