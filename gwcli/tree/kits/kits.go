@@ -903,16 +903,18 @@ func build() action.Pair {
 				if rebuild != "" && repack != "" {
 					return ft.MutuallyExclusive("--"+buildFlagRebuild, "--"+buildFlagRepack), nil
 				} else if rebuild != "" {
+					// every build stores its own request, so rebuild from the newest
 					lr, err := client.Collect(types.QueryOptions{
-						Filters: []types.Filter{{Key: "KitID", Operation: "=", Values: []any{rebuild}}},
-					}, connection.Client.ListKitBuildHistory, -1)
+						Filters:        []types.Filter{{Key: "KitID", Operation: "=", Values: []any{rebuild}}},
+						OrderBy:        "CreatedAt",
+						OrderDirection: "DESC",
+						Limit:          1,
+					}, connection.Client.ListKitBuildHistory, 1)
 					if err != nil {
 						return "", err
 					}
 					if len(lr) < 1 {
 						return "failed to find any build requests for kitID '" + rebuild + "'", nil
-					} else if len(lr) > 1 {
-						clilog.Writer.Warn("found multiple build requests", log.KV("KitID", rebuild))
 					}
 					priorKBR = &lr[0]
 				} else if repack != "" {
@@ -923,9 +925,7 @@ func build() action.Pair {
 						return "", err
 					}
 					if len(lr) < 1 {
-						return "failed to find any build requests for kitID '" + repack + "'", nil
-					} else if len(lr) > 1 {
-						clilog.Writer.Warn("found multiple build requests", log.KV("KitID", repack))
+						return "failed to find an installed or staged kit with ID '" + repack + "'", nil
 					}
 					from := lr[0]
 					// generate a build request from the named kit
