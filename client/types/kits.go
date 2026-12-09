@@ -181,11 +181,7 @@ type KitBuildInput struct {
 	Readme     string
 	KitVersion int
 
-	Description Optional[string]   `json:",omitzero"` // the kit's description
-	Labels      Optional[[]string] `json:",omitzero"`
-	OwnerID     Optional[int32]    `json:",omitzero"` // owner of the stored KitBuildRequest; omitted means caller
-	Readers     Optional[ACL]      `json:",omitzero"` // who can read the stored KitBuildRequest
-	Writers     Optional[ACL]      `json:",omitzero"` // who can write the stored KitBuildRequest
+	Description Optional[string] `json:",omitzero"` // the kit's description
 
 	MinVersion            CanonicalVersion                  `json:",omitzero"` // defaults to 6.0.0
 	MaxVersion            Optional[CanonicalVersion]        `json:",omitzero"`
@@ -215,6 +211,8 @@ type KitBuildInput struct {
 
 // KitBuildRequest is the stored record of a kit build.
 // Its ID is also the ID used to download the built kit.
+// It is never shared or labeled (Readers, Writers, and Labels are always empty);
+// its owner is the user who built the kit.
 type KitBuildRequest struct {
 	CommonFields
 	KitID                 string
