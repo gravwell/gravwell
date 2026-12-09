@@ -23,6 +23,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/phrases"
@@ -61,20 +62,7 @@ func NewAttachAction() action.Pair {
 
 	localFS := initialLocalFlagSet()
 	cmd.Flags().AddFlagSet(&localFS)
-	// add bare argument validator (require 1 arg if --no-interactive, 0 or 1 otherwise)
-	cmd.Args = func(cmd *cobra.Command, args []string) error {
-		noInteractive, err := cmd.Flags().GetBool(ft.NoInteractive.Name())
-		if err != nil {
-			panic(err)
-		}
-		if noInteractive && len(args) != 1 {
-			return errors.New(errWrongArgCount(true))
-		}
-		if len(args) > 1 {
-			return errors.New(errWrongArgCount(false))
-		}
-		return nil
-	}
+	// arg count is validated in runE, not cmd.Args, as cobra checks Args before ppre sets interactivity
 	cmd.Example = "gwcli queries attach 123456789"
 
 	return action.NewPair(cmd, Attach)
@@ -101,8 +89,8 @@ func runE(cmd *cobra.Command, args []string) error {
 	flags := querysupport.TransmogrifyFlags(cmd.Flags())
 
 	// check arg count
-	if len(args) > 1 || (flags.NoInteractive && len(args) == 0) {
-		return errors.New(errWrongArgCount(flags.NoInteractive))
+	if len(args) > 1 || (!state.Interactive() && len(args) == 0) {
+		return errors.New(errWrongArgCount(!state.Interactive()))
 	}
 	// if a sid was given, attempt to fetch results
 	if len(args) == 1 {

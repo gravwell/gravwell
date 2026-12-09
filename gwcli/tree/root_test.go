@@ -1,5 +1,3 @@
-//go:build ci
-
 /*************************************************************************
  * Copyright 2025 Gravwell, Inc. All rights reserved.
  * Contact: <legal@gravwell.io>
@@ -8,7 +6,7 @@
  * BSD 2-clause license. See the LICENSE file for details.
  **************************************************************************/
 
-package tree
+package tree_test
 
 import (
 	"maps"
@@ -18,13 +16,14 @@ import (
 
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
-	"github.com/gravwell/gravwell/v4/gwcli/internal/testsupport"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
+	"github.com/gravwell/gravwell/v4/gwcli/tree"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/cfgdir"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/uniques"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -51,28 +50,27 @@ func Test_skimPassfile(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// if the path is supposed to exist, prepopulate the file
 			if tt.args.pathExists {
-				f, err := os.Create(tt.args.path)
+				var err error
+				var f *os.File
+				if f, err = os.Create(tt.args.path); err == nil {
+					if _, err = f.WriteString(password); err == nil {
+						if err = f.Sync(); err == nil {
+							err = f.Close()
+						}
+
+					}
+				}
 				if err != nil {
 					t.Skip(err)
 				}
-				if _, err := f.WriteString(password); err != nil {
-					t.Skip(err)
-				}
-				if err := f.Sync(); err != nil {
-					t.Skip(err)
-				}
-				if err := f.Close(); err != nil {
-					t.Skip(err)
-				}
+
 			}
 			// attempt to skim file
-			pw, err := skimPassFile(tt.args.path)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("Login() error = %v, wantErr %v", err, tt.wantErr)
-			} else if !tt.wantErr && pw != tt.expectedPassword {
-				t.Fatalf("original password ('%v') does not equal skimmed password ('%v')", password, pw)
+			pw, err := tree.SkimPassFile(tt.args.path)
+			require.Equal(t, tt.wantErr, err != nil)
+			if !tt.wantErr {
+				require.Equal(t, tt.expectedPassword, pw, "incorrect skimmed password")
 			}
-
 		})
 
 	}
@@ -81,9 +79,7 @@ func Test_skimPassfile(t *testing.T) {
 
 func Test_checkNoColor(t *testing.T) {
 	// clilog needs to be spinning
-	if err := clilog.Init(path.Join(t.TempDir(), t.Name()+".log"), "DEBUG"); err != nil {
-		t.Fatal("failed to spin up logger: ", err)
-	}
+	require.NoError(t, clilog.Init(path.Join(t.TempDir(), t.Name()+".log"), "DEBUG"))
 
 	tests := []struct {
 		name        string
@@ -110,18 +106,14 @@ func Test_checkNoColor(t *testing.T) {
 
 			// prep environment variables
 			for key, value := range maps.All(tt.envs) {
-				if err := os.Setenv(key, value); err != nil {
-					t.Fatalf("failed to set env var: %v", err)
-				}
+				require.NoError(t, os.Setenv(key, value))
 			}
 			// check for no-interactive, and be sure to reset it
 			ni, err := fs.GetBool(ft.NoInteractive.Name())
 			assert.Nil(t, err)
 			state.SetInteractive(!ni)
 			defer state.SetInteractive(false)
-			if gotColorEnabled := isNoColor(fs); gotColorEnabled != tt.wantNoColor {
-				t.Errorf("checkNoColor() = %v, want %v", gotColorEnabled, tt.wantNoColor)
-			}
+			require.Equal(t, tt.wantNoColor, tree.IsNoColor(fs))
 		})
 	}
 }
@@ -165,11 +157,11 @@ func TestGatherCredentials(t *testing.T) {
 				// set apikey in environment
 				t.Setenv(cfgdir.EnvKeyAPI, "mykey2")
 				// create and fill password file
-				if f, err := os.Create(path.Join(tDir, "pass.txt")); err != nil {
-					t.Fatal(err)
-				} else if _, err := f.WriteString("mypass"); err != nil {
-					t.Fatal(err)
-				}
+				f, err := os.Create(path.Join(tDir, "pass.txt"))
+				require.NoError(t, err)
+				_, err = f.WriteString("mypass")
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
 			},
 			"user",
 			false, "mypass",
@@ -224,36 +216,24 @@ func TestGatherCredentials(t *testing.T) {
 
 			cmd := &cobra.Command{}
 			uniques.AttachPersistentFlags(cmd)
-			if err := cmd.ParseFlags(tt.args); err != nil {
-				t.Fatal(err)
-			}
-			gotUsername, gotPassword, gotAPIKey, gotErr := GatherCredentials(cmd.Flags())
-			if gotErr != nil {
-				if !tt.wantErr {
-					t.Errorf("GatherCredentials() failed: %v", gotErr)
-				}
+			require.NoError(t, cmd.ParseFlags(tt.args))
+			gotUsername, gotPassword, gotAPIKey, gotErr := tree.GatherCredentials(cmd.Flags())
+			if tt.wantErr {
+				require.Error(t, gotErr)
 				return
 			}
-			if tt.wantErr {
-				t.Fatal("GatherCredentials() succeeded unexpectedly")
-			}
+			require.NoError(t, gotErr)
 
-			if gotUsername != tt.wantUsername {
-				t.Error("incorrect username", testsupport.ExpectedActual(tt.wantUsername, gotUsername))
+			assert.Equal(t, tt.wantUsername, gotUsername, "incorrect username")
+			if tt.wantPasswordNil {
+				assert.Nil(t, gotPassword)
+			} else if assert.NotNil(t, gotPassword) {
+				assert.Equal(t, tt.wantPassword, *gotPassword, "incorrect password")
 			}
-			if tt.wantPasswordNil && gotPassword != nil {
-				t.Error("expected nil password, got", gotPassword)
-			} else if !tt.wantPasswordNil && gotPassword == nil {
-				t.Error("did not expect nil password")
-			} else if !tt.wantPasswordNil && (tt.wantPassword != *gotPassword) {
-				t.Error("incorrect password", testsupport.ExpectedActual(tt.wantPassword, *gotPassword))
-			}
-			if tt.wantAPIKeyNil && gotAPIKey != nil {
-				t.Error("expected nil api key, got", gotAPIKey)
-			} else if !tt.wantAPIKeyNil && gotAPIKey == nil {
-				t.Error("did not expect nil api key")
-			} else if !tt.wantAPIKeyNil && (tt.wantAPIKey != *gotAPIKey) {
-				t.Error("incorrect api key", testsupport.ExpectedActual(tt.wantPassword, *gotAPIKey))
+			if tt.wantAPIKeyNil {
+				assert.Nil(t, gotAPIKey)
+			} else if assert.NotNil(t, gotAPIKey) {
+				assert.Equal(t, tt.wantAPIKey, *gotAPIKey, "incorrect api key")
 			}
 		})
 	}
@@ -279,18 +259,17 @@ func TestFlagsDoNotShadowAncestors(t *testing.T) {
 		// LocalFlags is every flag defined on this command (persistent or not),
 		// including those that shadow an inherited flag.
 		cmd.LocalFlags().VisitAll(func(f *pflag.Flag) {
-			if owner, found := upstream.names[f.Name]; found {
-				t.Errorf("%q: --%s shadows the flag of the same name defined by %q",
-					cmd.CommandPath(), f.Name, owner)
-			}
+			owner, found := upstream.names[f.Name]
+			assert.Falsef(t, found, "%q: --%s shadows the flag of the same name defined by %q",
+				cmd.CommandPath(), f.Name, owner)
 			cur.names[f.Name] = cmd.CommandPath()
 			if f.Shorthand == "" {
 				return
 			}
-			if owner, found := upstream.shorthands[f.Shorthand]; found {
-				t.Errorf("%q: -%s (--%s) shadows the shorthand of the same name defined by %q",
-					cmd.CommandPath(), f.Shorthand, f.Name, owner)
-			}
+			owner, found = upstream.shorthands[f.Shorthand]
+			assert.Falsef(t, found,
+				"%q: -%s (--%s) shadows the shorthand of the same name defined by %q",
+				cmd.CommandPath(), f.Shorthand, f.Name, owner)
 			cur.shorthands[f.Shorthand] = cmd.CommandPath()
 		})
 		for _, child := range cmd.Commands() {
@@ -298,14 +277,100 @@ func TestFlagsDoNotShadowAncestors(t *testing.T) {
 		}
 	}
 	// clilog needs to be spinning for the tree to build
-	if err := clilog.Init(path.Join(t.TempDir(), t.Name()+".log"), "DEBUG"); err != nil {
-		t.Fatal("failed to spin up logger: ", err)
-	}
-	root := newRoot()
+	require.NoError(t, clilog.Init(path.Join(t.TempDir(), t.Name()+".log"), "DEBUG"))
+	root := tree.NewRoot()
 	walk(root, owners{map[string]string{}, map[string]string{}})
 
 	// sanity check that we actually walked the tree
-	if n := len(root.Commands()); n < 10 {
-		t.Fatalf("root only has %d children; was the tree fully built?", n)
+	require.GreaterOrEqual(t, len(root.Commands()), 10, "was the tree fully built?")
+}
+
+func Test_isNoInteractive(t *testing.T) {
+	// clilog needs to be spinning
+	require.NoError(t, clilog.Init(path.Join(t.TempDir(), t.Name()+".log"), "DEBUG"))
+
+	// allocate a pty to stand in for a terminal on stdin/stdout.
+	// If we cannot (ex: non-linux), cases that require a terminal are skipped.
+	tty, ttyErr := openPTY(t)
+
+	tests := []struct {
+		name         string
+		args         []string
+		skipRegister bool // do not register --no-interactive on the flagset
+		setEnv       bool // set cfgdir.EnvNoInteractive
+		envValue     string
+		stdinTTY     bool
+		stdoutTTY    bool
+		want         bool
+	}{
+		{name: "interactive", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "flag", args: []string{"--" + ft.NoInteractive.Name()},
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "flag explicitly false", args: []string{"--" + ft.NoInteractive.Name() + "=false"},
+			stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "flag shorthand", args: []string{"-" + ft.NoInteractive.Shorthand()},
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "env", setEnv: true, envValue: "1", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "env empty value", setEnv: true, envValue: "", // presence alone should disable
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "env false value", setEnv: true, envValue: "false", // any value disables
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "stdin is not a tty", stdinTTY: false, stdoutTTY: true, want: true},
+		{name: "stdout is not a tty", stdinTTY: true, stdoutTTY: false, want: true},
+		{name: "neither is a tty", stdinTTY: false, stdoutTTY: false, want: true},
+		{name: "flag unregistered", skipRegister: true,
+			stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "flag unregistered, env set", skipRegister: true, setEnv: true, envValue: "1",
+			stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "flag unregistered, not a tty", skipRegister: true,
+			stdinTTY: false, stdoutTTY: false, want: true},
+		{name: "all", args: []string{"--" + ft.NoInteractive.Name()}, setEnv: true, envValue: "1",
+			stdinTTY: false, stdoutTTY: false, want: true},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if (tt.stdinTTY || tt.stdoutTTY) && ttyErr != nil {
+				t.Skip("failed to allocate a pty: ", ttyErr)
+			}
+
+			// build and parse the flagset
+			fs := new(pflag.FlagSet)
+			if !tt.skipRegister {
+				ft.NoInteractive.Register(fs)
+			}
+			require.NoError(t, fs.Parse(tt.args))
+
+			// prep the environment.
+			// t.Setenv first so the original value (if any) is restored after an Unsetenv.
+			t.Setenv(cfgdir.EnvNoInteractive, tt.envValue)
+			if !tt.setEnv {
+				require.NoError(t, os.Unsetenv(cfgdir.EnvNoInteractive))
+			}
+
+			// swap stdin and stdout for a tty or a pipe, as requested
+			origStdin, origStdout := os.Stdin, os.Stdout
+			t.Cleanup(func() { os.Stdin, os.Stdout = origStdin, origStdout })
+			os.Stdin = ttyOrPipe(t, tt.stdinTTY, tty)
+			os.Stdout = ttyOrPipe(t, tt.stdoutTTY, tty)
+
+			got := tree.IsNoInteractive(fs)
+
+			// restore immediately so test output is not swallowed
+			os.Stdin, os.Stdout = origStdin, origStdout
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// ttyOrPipe returns tty if wantTTY, otherwise one end of a fresh pipe (which is never a terminal).
+// Pipe ends are closed on test cleanup.
+func ttyOrPipe(t *testing.T, wantTTY bool, tty *os.File) *os.File {
+	t.Helper()
+	if wantTTY {
+		return tty
+	}
+	r, w, err := os.Pipe()
+	require.NoError(t, err, "failed to create pipe")
+	t.Cleanup(func() { r.Close(); w.Close() })
+	return r
 }

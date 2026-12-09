@@ -25,6 +25,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
@@ -80,12 +81,7 @@ func NewSelectAction[ID_t scaffold.Id_t](short, long string,
 
 		// if no arguments were given, boot mother or fail out
 		if cmd.Flags().NArg() == 0 {
-			x, err := cmd.Flags().GetBool(ft.NoInteractive.Name())
-			if err != nil {
-				clilog.GetFlag(err)
-				x = true // better we assume no-interactive
-			}
-			if !x {
+			if state.Interactive() {
 				return mother.Spawn(cmd.Root(), cmd, args)
 			}
 			if options.Exactly1 {

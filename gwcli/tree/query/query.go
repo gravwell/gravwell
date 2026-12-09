@@ -57,6 +57,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/querysupport"
@@ -154,7 +155,7 @@ func runE(cmd *cobra.Command, args []string) error {
 	valid, err := testQryValidity(qry)
 
 	if !valid {
-		if flags.NoInteractive { // fail out
+		if !state.Interactive() { // fail out
 			var errMsg string
 			if err != nil {
 				errMsg = err.Error()

@@ -29,14 +29,13 @@ type Schedule struct {
 //
 // Should be constructed via TransmogrifyFlags().
 type QueryFlags struct {
-	Duration      time.Duration
-	NoInteractive bool
-	JSON          bool
-	CSV           bool
-	OutPath       string
-	Append        bool
-	Schedule      Schedule
-	Background    bool
+	Duration   time.Duration
+	JSON       bool
+	CSV        bool
+	OutPath    string
+	Append     bool
+	Schedule   Schedule
+	Background bool
 	//referenceID string
 }
 
@@ -49,7 +48,6 @@ func TransmogrifyFlags(fs *pflag.FlagSet) QueryFlags {
 	var qf QueryFlags
 
 	qf.Duration, _ = fs.GetDuration("duration")
-	qf.NoInteractive, _ = fs.GetBool(ft.NoInteractive.Name())
 	qf.JSON, _ = fs.GetBool(ft.JSON.Name())
 	qf.CSV, _ = fs.GetBool(ft.CSV.Name())
 	qf.Append, _ = fs.GetBool(ft.Append.Name())
