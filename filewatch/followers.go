@@ -60,12 +60,14 @@ type FollowerConfig struct {
 	State    *int64
 	FilterID int
 	Handler  handler
+	wantID   *FileId //the file must still be this one when opened, windows only
 }
 
 type follower struct {
 	FileName
 	filterId int // index into FilterManager.filters, guarded by its lock
 	id       FileId
+	fin      *os.File
 	lnr      Reader
 	state    *int64
 	mtx      *sync.Mutex
@@ -79,6 +81,8 @@ type follower struct {
 	// FilterManager lock, so code holding that lock may read it without infoMtx.
 	infoMtx sync.Mutex
 	lastAct time.Time
+	deleted atomic.Bool  //the routine exited because the file went delete-pending, windows only
+	phase   atomic.Int32 //reading or claimed for closing, see enterRead, windows only
 }
 
 func NewFollower(cfg FollowerConfig) (*follower, error) {
@@ -123,6 +127,7 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 	return &follower{
 		filterId: cfg.FilterID,
 		id:       id,
+		fin:      fin,
 		lnr:      lnr,
 		mtx:      &sync.Mutex{},
 		wg:       &sync.WaitGroup{},
@@ -296,8 +301,10 @@ func (f *follower) Close() error {
 	if err := f.fsn.Close(); err != nil {
 		f.err = err
 	}
-	if err := f.lnr.Close(); err != nil {
-		f.err = err
+	if !f.readerReleased() {
+		if err := f.lnr.Close(); err != nil {
+			f.err = err
+		}
 	}
 	return f.err
 }
@@ -322,6 +329,10 @@ func (f *follower) IdleDuration() time.Duration {
 // If we got a writeEvent and ReadLine returns an EOF, we need to check
 // and make sure the file wasn't truncated
 func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
+	if !f.enterRead() {
+		return nil //being closed
+	}
+	defer f.leaveRead()
 	var hit bool
 	for {
 		ln, ok, sawEOF, err := f.lnr.ReadEntry()
@@ -390,9 +401,15 @@ func (f *follower) routine() {
 		}
 		return
 	}
+	delC, delStop := deleteCheckTicker()
+	defer delStop()
 routineLoop:
 	for {
 		select {
+		case <-delC:
+			if f.releaseIfDeleted() {
+				return
+			}
 		case err, ok := <-f.fsn.Errors:
 			if !ok {
 				break routineLoop
@@ -424,6 +441,9 @@ routineLoop:
 				tckr.Reset(tickInterval)
 			}
 		case <-tckr.C:
+			if f.releaseIfDeleted() {
+				return
+			}
 			//just loop and attempt to get some lines
 			//this is purely to deal with race conditions where lines come in when we are starting up
 			//causing us to miss the event
