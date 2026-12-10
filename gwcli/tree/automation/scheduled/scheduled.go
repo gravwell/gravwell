@@ -28,6 +28,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 
+	"github.com/gravwell/gravwell/v4/gwcli/tree/automation/internal/clearresults"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold/scaffoldcreate"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold/scaffolddelete"
@@ -72,21 +73,18 @@ func listAction() action.Pair {
 				ss, err := connection.Client.GetScheduledSearchEx(id, client.GetOptions{IncludeDeleted: params.QueryOptions.IncludeDeleted})
 				return []types.ScheduledSearch{ss}, err
 			}
-			list, err := connection.Client.ListScheduledSearches(params.QueryOptions)
-			return list.Results, err
+			return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListScheduledSearches)
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := pflag.FlagSet{}
-					fs.String("id", "", "fetches the scheduled search associated to the given id.")
-					return &fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead},
-					XPermissions: []types.Capability{types.ScheduleRead},
-				},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := pflag.FlagSet{}
+				fs.String("id", "", "fetches the scheduled search associated to the given id.")
+				return &fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead},
+				XPermissions: []types.Capability{types.ScheduleRead},
 			},
 			DefaultColumns: []string{
 				"CommonFields.ID",
@@ -145,12 +143,11 @@ func create() action.Pair {
 
 			return connection.CreateScheduledSearch(name, desc, freq, qry, dur)
 		},
-		scaffoldcreate.Options{CommonOptions: scaffold.CommonOptions{
+		scaffoldcreate.Options{
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.ScheduleWrite},
 				XPermissions: []types.Capability{types.ScheduleWrite},
-			},
-		}})
+			}})
 }
 
 func delete() action.Pair {
@@ -165,18 +162,16 @@ func delete() action.Pair {
 
 		},
 		func(params scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListScheduledSearches(params.QueryOptions)
+			lr, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListScheduledSearches)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		}, scaffolddelete.Options{
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }
@@ -261,8 +256,7 @@ func edit() action.Pair {
 				return connection.Client.GetScheduledSearch(id)
 			},
 			FetchSub: func() (items []types.ScheduledSearch, err error) {
-				list, err := connection.Client.ListScheduledSearches(types.QueryOptions{})
-				return list.Results, err
+				return client.Collect(types.QueryOptions{}, connection.Client.ListScheduledSearches, -1)
 			},
 			GetFieldSub: func(item types.ScheduledSearch, fieldKey string) (value string, err error) {
 				switch fieldKey {
@@ -322,12 +316,11 @@ func edit() action.Pair {
 				return data.Name, err
 			},
 		},
-		scaffoldedit.Options{CommonOptions: scaffold.CommonOptions{
+		scaffoldedit.Options{
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
 				XPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-			},
-		}})
+			}})
 }
 
 // searchValue returns a displayable representation of the search attached to item.
@@ -375,11 +368,11 @@ func cancel() action.Pair {
 		"Cancel one or several currently-executing scheduled searches by ID.",
 		"scheduled search",
 		func(_ *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListScheduledSearches(types.QueryOptions{})
+			lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListScheduledSearches, -1)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		func(IDs []string, _ *pflag.FlagSet) (results []scaffold.Result, _ error) {
 			results = make([]scaffold.Result, len(IDs))
@@ -393,12 +386,10 @@ func cancel() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "cancel",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Use: "cancel",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }
@@ -414,12 +405,12 @@ func backfillToggle() action.Pair {
 			if err != nil {
 				return nil, err
 			}
-			l, err := connection.Client.ListScheduledSearches(types.QueryOptions{})
+			l, err := client.Collect(types.QueryOptions{}, connection.Client.ListScheduledSearches, -1)
 			if err != nil {
 				return nil, err
 			}
-			itms := make([]types.ScheduledSearch, 0, len(l.Results))
-			for _, ss := range l.Results {
+			itms := make([]types.ScheduledSearch, 0, len(l))
+			for _, ss := range l {
 				if enable && ss.BackfillEnabled {
 					continue
 				} else if disable && !ss.BackfillEnabled {
@@ -464,18 +455,16 @@ func backfillToggle() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "backfill",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool("enable", false, "enable backfill")
-					fs.Bool("disable", false, "disable backfill")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-				},
+			Use: "backfill",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool("enable", false, "enable backfill")
+				fs.Bool("disable", false, "disable backfill")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				_, _, err = getBackfillFlags(fs)
@@ -489,30 +478,25 @@ func clear() action.Pair {
 		"Clear the execution results (including errors and state) for one or several scheduled searches.",
 		"scheduled search",
 		func(_ *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListScheduledSearches(types.QueryOptions{})
+			lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListScheduledSearches, -1)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		func(IDs []string, _ *pflag.FlagSet) (results []scaffold.Result, _ error) {
 			results = make([]scaffold.Result, len(IDs))
 			for i, ID := range IDs {
-				if err := connection.Client.ClearScheduledSearchResults(ID); err != nil {
-					results[i] = scaffold.Result{Success: false, Output: err.Error()}
-				} else {
-					results[i] = scaffold.Result{Success: true, Output: fmt.Sprintf("successfully cleared results for scheduled search %s", ID)}
-				}
+				response, err := connection.Client.ClearScheduledSearchResults(ID)
+				results[i] = clearresults.ToResult("scheduled search", ID, response, err)
 			}
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "clear",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Use: "clear",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }

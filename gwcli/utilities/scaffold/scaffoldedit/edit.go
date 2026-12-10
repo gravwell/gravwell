@@ -60,6 +60,7 @@ import (
 
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
@@ -107,18 +108,13 @@ func NewEditAction[I scaffold.Id_t, S any](
 		"edit a "+singular,                 // short
 		"edit/alter an existing "+singular, // long
 		func(cmd *cobra.Command, args []string) error {
-			var err error
 			// hard branch on noInteractive mode
-			var noInteractive bool
-			if noInteractive, err = cmd.Flags().GetBool(ft.NoInteractive.Name()); err != nil {
-				return err
-			}
-			if noInteractive {
+			if !state.Interactive() {
 				return runNonInteractive(cmd, cfg, funcs, singular)
 			}
 			return runInteractive(cmd, args)
 
-		}, treeutils.GenerateActionOptions{NodeOptions: treeutils.NodeOptions{CommandAliases: []string{"e"}}})
+		}, treeutils.GenerateActionOptions{CommandAliases: []string{"e"}})
 
 	// attach flags to cmd
 	cmd.Flags().AddFlagSet(&fs)

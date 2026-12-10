@@ -35,6 +35,10 @@ const (
 var (
 	ErrSearchNotAttached       = errors.New("search not attached")
 	ErrInvalidDateRequestRange = errors.New("Table request range is invalid")
+
+	ErrSearchSessionRefreshFailed      = errors.New("search session refresh failed")
+	ErrSearchSessionRefreshNoResult    = errors.New("search session refresh returned no result")
+	ErrSearchSessionRefreshResultCount = errors.New("unexpected refresh result count")
 )
 
 // DeleteSearch will request that a search is deleted by search ID
@@ -47,14 +51,32 @@ func (c *Client) GetSearch(sid string) (types.SearchInfo, error) {
 	return c.get[types.SearchInfo](searchesIdUrl(sid))
 }
 
-// SaveSearch will request that a search is saved by ID, an optional SaveSearchPatch can be sent
-// to modify the expiration or search name and notes
+// SaveSearch saves the search that has the ID sid.
+//
+// If you give no SaveSearchPatch, the saved search never expires.
+// This rule keeps the behavior of releases before 6.0, where a save with no patch removed
+// the expiration.
+// If you give a SaveSearchPatch, the client sends it without changes.
+// A patch that has no Expires does not change the expiration of the search.
+// The server deletes a search when its expiration time occurs.
+// As a result, no patch and an empty patch give different results:
+//
+//	c.SaveSearch(id)                          // The search never expires.
+//	c.SaveSearch(id, types.SaveSearchPatch{}) // The search keeps its expiration.
+//
+// To set a name or notes on a search that must never expire, set Expires to null on the patch:
+//
+//	patch := types.SaveSearchPatch{Name: types.NewOptional("my search")}
+//	patch.Expires.Null()
+//	c.SaveSearch(id, patch)
 func (c *Client) SaveSearch(sid string, ssp ...types.SaveSearchPatch) error {
-	var arg any
-	if len(ssp) == 1 {
-		arg = ssp[0]
+	var patch types.SaveSearchPatch
+	if len(ssp) == 0 {
+		patch.Expires.Null()
+	} else {
+		patch = ssp[0]
 	}
-	return c.putStaticURL(searchesIdSaveUrl(sid), arg)
+	return c.putStaticURL(searchesIdSaveUrl(sid), patch)
 }
 
 // BackgroundSearch will request that a search is backgrounded by ID
@@ -80,15 +102,15 @@ func (c *Client) SetAccess(sid string, ownerID int32, readers, writers types.ACL
 
 // ListSearches returns a list of all searches the current user has access to
 // and their current status.
-func (c *Client) ListSearches(opts types.QueryOptions) (types.SearchInfoListResponse, error) {
-	return c.post[types.QueryOptions, types.SearchInfoListResponse](LIST_SEARCHES_URL, &opts)
+func (c *Client) ListSearches(opts types.QueryOptions) (types.SearchSummaryListResponse, error) {
+	return c.post[types.QueryOptions, types.SearchSummaryListResponse](LIST_SEARCHES_URL, &opts)
 }
 
 // ListAllSearches returns a list of all searches on the system. Only admin
 // users can use this function.
-func (c *Client) ListAllSearches(opts types.QueryOptions) (types.SearchInfoListResponse, error) {
+func (c *Client) ListAllSearches(opts types.QueryOptions) (types.SearchSummaryListResponse, error) {
 	opts.All = true // we'll reject this if the user isn't actually an admin
-	return c.post[types.QueryOptions, types.SearchInfoListResponse](LIST_SEARCHES_URL, &opts)
+	return c.post[types.QueryOptions, types.SearchSummaryListResponse](LIST_SEARCHES_URL, &opts)
 }
 
 // GetSearchHistoryEntry retrieves a single search history entry by ID.
@@ -178,6 +200,12 @@ func (c *Client) StartSearchEx(sr types.StartSearchRequest) (s Search, err error
 	if err = c.postStaticURL(searchesUrl(), sr, &resp); err != nil {
 		return
 	}
+	return c.SearchFromLaunch(resp), nil
+}
+
+// SearchFromLaunch builds a Search from a LaunchResponse returned by the server, such as
+// one carried by a launched DashboardSearchLaunchResult.
+func (c *Client) SearchFromLaunch(resp types.LaunchResponse) (s Search) {
 	//populate the time range in the search object from the search, we use what the server says, not what we handed in
 	s.start, s.end = resp.Info.StartRange, resp.Info.EndRange
 
@@ -226,25 +254,10 @@ func (c *Client) StartFilteredSearch(query string, start, end time.Time, nohisto
 // returns the associated Search object.
 func (c *Client) AttachSearch(id string) (s Search, err error) {
 	var resp types.LaunchResponse
-	if err = c.getStaticURL(searchesIdAttachUrl(id), &resp); err != nil {
+	if err = c.postStaticURL(searchesIdSessionsUrl(id), nil, &resp); err != nil {
 		return
 	}
-	//populate the time range in the search object from the search, we use what the server says, not what we handed in
-	s.start, s.end = resp.Info.StartRange, resp.Info.EndRange
-
-	s.ID = resp.SearchID
-	s.RenderMod = resp.RenderModule
-	if s.interval = time.Duration(resp.RefreshInterval) * time.Second; s.interval == 0 {
-		s.interval = defaultInterval
-	}
-	s.session = resp.SearchSessionID
-	s.cli = c
-	s.SearchInfo = resp.Info
-
-	//kick off our renderer
-	s.RenderMod = resp.RenderModule
-	s.start, s.end = resp.Info.StartRange, resp.Info.EndRange
-	return s, nil
+	return c.SearchFromLaunch(resp), nil
 }
 
 // GetAvailableEntryCount returns the number of output entries for the specified
@@ -385,7 +398,7 @@ func (c *Client) getStringTagTableEntries(s Search, first, last uint64) (ste []t
 	return
 }
 
-func (c *Client) getRenderResults(s Search, er types.EntryRange, obj interface{}) (err error) {
+func (c *Client) getRenderResults(s Search, er types.EntryRange, obj any) (err error) {
 	params := []urlParam{
 		s.sidParam(),
 		ezParam(`first`, er.First),
@@ -397,7 +410,7 @@ func (c *Client) getRenderResults(s Search, er types.EntryRange, obj interface{}
 	return
 }
 
-func (c *Client) getFencedRenderResults(s Search, er types.EntryRange, fence types.Geofence, obj interface{}) (err error) {
+func (c *Client) getFencedRenderResults(s Search, er types.EntryRange, fence types.Geofence, obj any) (err error) {
 	if !fence.Enabled() {
 		err = c.getRenderResults(s, er, obj)
 		return
@@ -964,7 +977,7 @@ func (c *Client) GetSearchMetadata(s Search) (sm types.SearchMetadata, err error
 	return
 }
 
-func (c *Client) getStats(s Search, count uint, start, end time.Time, pth string, obj interface{}) (err error) {
+func (c *Client) getStats(s Search, count uint, start, end time.Time, pth string, obj any) (err error) {
 	if count == 0 {
 		err = errors.New("invalid count")
 		return
@@ -1000,7 +1013,7 @@ func (c *Client) GetSearchStats(s Search, count uint, start, end time.Time) (ss 
 
 // DetachSearch disconnects the client from a search. This may lead to the search being garbage collected.
 func (c *Client) DetachSearch(s Search) {
-	c.putStaticURL(searchesIdDetachUrl(s.ID), nil, s.sidParam())
+	c.deleteStaticURL(searchesIdSessionsIdUrl(s.ID, s.session.String()), nil)
 }
 
 // DownloadSearch returns an io.ReadCloser which can be used to download the results of the search
@@ -1011,7 +1024,7 @@ func (c *Client) DownloadSearch(ctx context.Context, sid string, tr types.TimeRa
 	var sdr types.SearchDownloadResponse
 	req := types.SearchDownloadRequest{Format: format}
 	if !tr.IsEmpty() {
-		req.Timeframe = &types.Timeframe{
+		req.Timeframe = &types.SearchDownloadTimeframe{
 			Start: tr.StartTS.StandardTime(),
 			End:   tr.EndTS.StandardTime(),
 		}
@@ -1102,17 +1115,23 @@ type Search struct {
 	types.SearchInfo
 }
 
-// Ping sends a message to a search handle to keep the search alive.
+// RefreshSearchSessions refreshes one or more search sessions in a single request.
+func (c *Client) RefreshSearchSessions(req types.SearchSessionRefreshRequest) (resp types.SearchSessionRefreshResponse, err error) {
+	err = c.methodStaticPushURL(http.MethodPost, REFRESH_SEARCH_SESSIONS_URL, req, &resp, nil, nil)
+	return
+}
+
+// Refresh sends a message to a search handle to keep the search alive.
 // If you intend to run a search and then wait a long time before interacting with it further,
-// you should periodically call Ping() to keep the connection alive.
-func (s *Search) Ping() error {
-	return s.ping(0)
+// you should periodically call Refresh() to keep the connection alive.
+func (s *Search) Refresh() error {
+	return s.refresh(0)
 }
 
 // Close will close our handle on the search, effectively releasing our lock.
 // The search will be cleaned up if there are no other clients and it is not a backgrounded/saved search.
 func (s *Search) Close() error {
-	return s.cli.putStaticURL(searchesIdDetachUrl(s.ID), nil, s.sidParam())
+	return s.cli.deleteStaticURL(searchesIdSessionsIdUrl(s.ID, s.session.String()), nil)
 }
 
 func (s *Search) sidParam() (p urlParam) {
@@ -1121,23 +1140,48 @@ func (s *Search) sidParam() (p urlParam) {
 	return
 }
 
-func (s *Search) ping(iu uint) error {
+// refresh renews the search session. iu is the refresh interval in seconds;
+// zero leaves the current interval unchanged.
+func (s *Search) refresh(iu uint) error {
 	if s == nil || s.cli == nil {
 		//uuuuh... bye...
 		return ErrSearchNotAttached
 	}
-	var resp types.SearchSessionIntervalUpdate
-	req := types.SearchSessionIntervalUpdate{
-		Interval: iu,
+
+	req := types.SearchSessionRefreshRequest{
+		Sessions: []types.SearchSessionRefresh{{
+			SearchID:  s.ID,
+			SessionID: s.session,
+		}},
 	}
-	params := []urlParam{s.sidParam()}
-	if err := s.cli.methodStaticPushURL(http.MethodPut, searchesIdPingUrl(s.ID), req, &resp, nil, params); err != nil {
+
+	if iu > 0 {
+		req.Sessions[0].Interval = types.NewOptional(iu)
+	}
+
+	resp, err := s.cli.RefreshSearchSessions(req)
+	if err != nil {
 		return err
 	}
-	if resp.Interval > 0 {
-		s.interval = time.Duration(resp.Interval) * time.Second
+
+	if len(resp.Results) != 1 {
+		return fmt.Errorf("%w: got %d, want 1", ErrSearchSessionRefreshResultCount, len(resp.Results))
 	}
-	return nil
+
+	switch r := resp.Results[0]; {
+	case r.Failed != nil:
+		if r.Failed.Error == `` {
+			return ErrSearchSessionRefreshFailed
+		}
+		return fmt.Errorf("%w: %s", ErrSearchSessionRefreshFailed, r.Failed.Error)
+	case r.Refreshed == nil:
+		return ErrSearchSessionRefreshNoResult
+	default:
+		if r.Refreshed.Interval > 0 {
+			s.interval = time.Duration(r.Refreshed.Interval) * time.Second
+		}
+		return nil
+	}
 }
 
 // Interval is the duration that the webserver has asked us to update on
@@ -1158,11 +1202,23 @@ func (s *Search) UpdateInterval(d time.Duration) error {
 	}
 	d = d.Round(time.Second)
 	iu := uint(d / time.Second)
-	return s.ping(iu)
+	return s.refresh(iu)
 }
 
 // SearchRange is an accessor to get the start and end timeframes for the search
 func (s *Search) SearchRange() (start, end time.Time) {
 	start, end = s.start, s.end
 	return
+}
+
+// ResolveTimeRange evaluates a timeframe into the instants it means now, without
+// launching a search. A timeframe that can't be evaluated is not an error: check
+// the result's Status. An unset Kind defaults to TimeframeKindRange.
+func (c *Client) ResolveTimeRange(tf types.RangeTimeframe) (types.ResolveTimeRangeResponse, error) {
+	if tf.Kind == "" {
+		tf.Kind = types.TimeframeKindRange
+	}
+
+	req := types.ResolveTimeRangeRequest{Timeframe: &tf}
+	return c.post[types.ResolveTimeRangeRequest, types.ResolveTimeRangeResponse](resolveTimeRangeUrl(), &req)
 }

@@ -71,15 +71,15 @@ func (sv *selectingView) init() (noAttachables bool, err error) {
 	sv.updatedItems = make(chan []list.Item)
 
 	// build the list
-	ss, err := connection.Client.ListSearches(types.QueryOptions{})
+	ss, err := grav.Collect(types.QueryOptions{}, connection.Client.ListSearches, -1)
 	if err != nil {
 		clilog.Writer.Warnf("failed to list searches: %v", err)
 		return false, err
-	} else if len(ss.Results) == 0 {
+	} else if len(ss) == 0 {
 		return true, nil
 	}
 
-	if sv.list, err = spawnListAndMaintainer(ss.Results, sv.allDone, sv.updatedItems); err != nil {
+	if sv.list, err = spawnListAndMaintainer(ss, sv.allDone, sv.updatedItems); err != nil {
 		return false, err
 	}
 
@@ -195,9 +195,9 @@ func (sv *selectingView) view() string {
 
 var _ stylesheet.ListItem = attachable{}
 
-// An attachable is just a wrapper around the SearchInfo type to allow us to fit it to the Item interface.
+// An attachable is just a wrapper around the SearchSummary type to allow us to fit it to the Item interface.
 type attachable struct {
-	types.SearchInfo
+	types.SearchSummary
 }
 
 // One-line display of the given item
@@ -274,20 +274,14 @@ func composeDetails(a attachable) string {
 	// generate the details body
 	var detailSB strings.Builder
 	detailSB.WriteString(fmt.Sprintf(
-		sty.detailFieldText.Render("Range")+": %v --> %v\n\n"+
-			sty.detailFieldText.Render("Started")+": %v\n"+
-			sty.detailFieldText.Render("Clients")+": %d\n"+
-			sty.detailFieldText.Render("Storage")+": %dB",
-		a.StartRange.String(), a.EndRange.String(),
+		sty.detailFieldText.Render("Started")+": %v\n"+
+			sty.detailFieldText.Render("Duration")+": %v\n"+
+			sty.detailFieldText.Render("Launched by")+": %s\n"+
+			sty.detailFieldText.Render("Clients")+": %d",
 		a.LaunchInfo.Started,
-		a.AttachedClients,
-		a.StoredData))
-	if a.NoHistory {
-		detailSB.WriteString("\n" + stylesheet.Cur.SecondaryText.Render("No History Mode"))
-	}
-	if a.Error != "" {
-		detailSB.WriteString("\nError: " + stylesheet.Cur.ErrorText.Render(a.Error))
-	}
+		a.Duration,
+		a.LaunchInfo.Method,
+		a.AttachedClients))
 
 	// wrap detail view in a border
 	wrappedDetails := sty.detailWrap.Render(sty.detailBody.Render(detailSB.String()))
@@ -300,7 +294,7 @@ func composeDetails(a attachable) string {
 // The maintainer goroutine keeps the statuses of each attachable up to date  and checks for new attachables, appending them as they appear.
 //
 // Caller must supply (but not hold) the RWlock for interacting with the list as well as a channel that will be closed when the maintainer should shut down.
-func spawnListAndMaintainer(ss []types.SearchInfo, done <-chan bool, updates chan<- []list.Item) (list.Model, error) {
+func spawnListAndMaintainer(ss []types.SearchSummary, done <-chan bool, updates chan<- []list.Item) (list.Model, error) {
 	// wrap each item and create a list from the set of them
 	itms := make([]list.Item, len(ss))
 	for i, s := range ss {
@@ -324,15 +318,15 @@ func spawnListAndMaintainer(ss []types.SearchInfo, done <-chan bool, updates cha
 				return
 			default:
 				// get the list of persistent searches
-				ss, err := connection.Client.ListSearches(types.QueryOptions{})
+				ss, err := grav.Collect(types.QueryOptions{}, connection.Client.ListSearches, -1)
 				if err != nil {
 					clilog.Writer.Warnf("attach maintainer failed to list searches: %v", err)
 					continue
 				}
 
 				// coerce the statuses into attachables
-				var attachables = make([]list.Item, len(ss.Results))
-				for i, status := range ss.Results {
+				var attachables = make([]list.Item, len(ss))
+				for i, status := range ss {
 					attachables[i] = attachable{status}
 				}
 

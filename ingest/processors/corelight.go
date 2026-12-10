@@ -41,6 +41,10 @@ type CorelightConfig struct {
 
 	// Custom_Format specifies a custom override for a path value and headers, there can be many
 	Custom_Format []string
+
+	// Optional bounds on extracted timestamps, timestamps outside the bounds are ignored
+	Timestamp_Max_Past_Delta   string
+	Timestamp_Max_Future_Delta string
 }
 
 // A Corelight processor takes JSON-formatted Corelight logs and reformats
@@ -48,6 +52,7 @@ type CorelightConfig struct {
 type Corelight struct {
 	nocloser
 	timegrind *timegrinder.TimeGrinder
+	bounds    tsBounds
 	tg        Tagger
 	tagFields map[string][]string
 	tags      map[string]entry.EntryTag
@@ -79,7 +84,7 @@ func NewCorelight(cfg CorelightConfig, tagger Tagger) (*Corelight, error) {
 	return rr, nil
 }
 
-func (c *Corelight) Config(v interface{}, tagger Tagger) (err error) {
+func (c *Corelight) Config(v any, tagger Tagger) (err error) {
 	if v == nil {
 		err = ErrNilConfig
 	} else if cfg, ok := v.(CorelightConfig); ok {
@@ -104,6 +109,9 @@ func (c *Corelight) init(cfg CorelightConfig, tagger Tagger) (err error) {
 	specs := make([]corelightSpec, 0, len(tagHeaders)+len(cfg.Custom_Format))
 	specs = append(specs, defaultSpecs()...)
 	if err = cfg.Validate(); err != nil {
+		return
+	}
+	if c.bounds, err = newTSBounds(cfg.Timestamp_Max_Past_Delta, cfg.Timestamp_Max_Future_Delta); err != nil {
 		return
 	}
 	if s, err := loadCustomFormats(cfg.Custom_Format); err != nil {
@@ -138,7 +146,7 @@ func (c *Corelight) Process(ents []*entry.Entry) ([]*entry.Entry, error) {
 			// TSV, so let's rewrite the entry.
 			if tv, ok := c.tags[tag]; ok {
 				ent.Tag = tv
-				ent.TS = entry.FromStandard(ts)
+				c.bounds.apply(ent, ts)
 				ent.Data = line
 			}
 		}
@@ -150,7 +158,7 @@ func (c *Corelight) Process(ents []*entry.Entry) ([]*entry.Entry, error) {
 // the log type (conn, dns, dhcp, weird, etc.), and convert the entry to TSV format.
 // If it succeeds, it returns the destination tag, a new timestamp, and the log entry in TSV format
 func (c *Corelight) processLine(s []byte) (tag string, ts time.Time, line []byte) {
-	mp := map[string]interface{}{}
+	mp := map[string]any{}
 	line = s
 	if idx := bytes.IndexByte(line, '{'); idx == -1 {
 		tag = defaultTag
@@ -166,7 +174,7 @@ func (c *Corelight) processLine(s []byte) (tag string, ts time.Time, line []byte
 	return
 }
 
-func (c *Corelight) process(mp map[string]interface{}, og []byte) (tag string, ts time.Time, line []byte) {
+func (c *Corelight) process(mp map[string]any, og []byte) (tag string, ts time.Time, line []byte) {
 	var ok bool
 	var headers []string
 	if len(mp) == 0 {
@@ -186,9 +194,9 @@ func (c *Corelight) process(mp map[string]interface{}, og []byte) (tag string, t
 	return
 }
 
-func (c *Corelight) getTagTs(mp map[string]interface{}) (tag string, ts time.Time, ok bool) {
-	var tagv interface{}
-	var tsv interface{}
+func (c *Corelight) getTagTs(mp map[string]any) (tag string, ts time.Time, ok bool) {
+	var tagv any
+	var tsv any
 	var tss string
 	var tagval string
 	var err error
@@ -215,7 +223,7 @@ func tabReplace(v rune) rune {
 	return v
 }
 
-func emitLine(ts time.Time, headers []string, mp map[string]interface{}) (line []byte, ok bool) {
+func emitLine(ts time.Time, headers []string, mp map[string]any) (line []byte, ok bool) {
 	bb := bytes.NewBuffer(nil)
 	var f64 float64
 	var s string

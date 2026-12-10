@@ -102,6 +102,21 @@ func (c *Client) delete(url string, params ...urlParam) error {
 	return err
 }
 
+// deleteWithResponse submits an empty DELETE request against the given URL and expects ResponseT in return.
+// It does NOT swallow 204s.
+func (c *Client) deleteWithResponse[ResponseT any](url string, params ...urlParam) (response ResponseT, _ error) {
+	resp, err := c.reqDriver(http.MethodDelete, url, nil, nil, params...)
+	defer drainResponse(resp)
+	if err != nil {
+		return response, err
+	}
+	if err := json.UnmarshalRead(resp.Body, &response, jsoncompat.Opts); err != nil {
+		return response, err
+	}
+	c.objLog.Log("WEB RECV", url, response)
+	return response, nil
+}
+
 // GetOptions is the base set of options supported by asset GET requests.
 type GetOptions struct {
 	IncludeDeleted bool
@@ -130,9 +145,23 @@ func (c *Client) get[ResponseT any](url string, params ...urlParam) (response Re
 	return response, nil
 }
 
-// getDownload issues a GET request, but returns a reader on the body instead of trying to unmarshal said body.
-func (c *Client) getDownload(url string, params ...urlParam) (io.ReadCloser, error) {
-	resp, err := c.reqDriver(http.MethodGet, url, nil, nil, params...)
+// requestReader issues a method request, but returns a reader on the body instead of trying to unmarshal said body.
+// Body will be json-marshaled into the request if not nil.
+//
+// Returns an error if the response code is not 200.
+//
+// Unless you have a specific reason to need a raw reader on the body,
+// prefer the generic, method-specific helpers (get, post, etc).
+func (c *Client) requestReader(method, url string, body any, params ...urlParam) (io.ReadCloser, error) {
+	var b []byte
+	if body != nil {
+		var err error
+		b, err = json.Marshal(body, jsoncompat.Opts)
+		if err != nil {
+			return nil, err
+		}
+	}
+	resp, err := c.reqDriver(method, url, b, nil, params...)
 	if err != nil {
 		drainResponse(resp)
 		return nil, err

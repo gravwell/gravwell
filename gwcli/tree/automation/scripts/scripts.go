@@ -28,6 +28,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 
+	"github.com/gravwell/gravwell/v4/gwcli/tree/automation/internal/clearresults"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold/scaffoldcreate"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold/scaffolddelete"
@@ -75,22 +76,19 @@ func listAction() action.Pair {
 				s, err := connection.Client.GetScheduledScriptEx(id, opts)
 				return []types.ScheduledScript{s}, err
 			}
-			list, err := connection.Client.ListScheduledScripts(params.QueryOptions)
-			return list.Results, err
+			return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListScheduledScripts)
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := pflag.FlagSet{}
-					fs.String("id", "", "fetches the script associated with the given id.")
-					return &fs
-				},
-				Aliases: []string{"get"},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead},
-					XPermissions: []types.Capability{types.ScheduleRead},
-				},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := pflag.FlagSet{}
+				fs.String("id", "", "fetches the script associated with the given id.")
+				return &fs
+			},
+			Aliases: []string{"get"},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead},
+				XPermissions: []types.Capability{types.ScheduleRead},
 			},
 			DefaultColumns: []string{
 				"CommonFields.ID",
@@ -172,27 +170,21 @@ func create() action.Pair {
 			}
 
 			new, err := connection.Client.CreateScheduledScript(types.ScheduledScript{
-				CommonFields: types.CommonFields{
-					Name:        fields["name"].Provider.Get(),
-					Description: fields["description"].Provider.Get(),
-					Labels:      scaffoldcreate.GetLabelsFromField(fields["labels"]),
-				},
-				AutomationCommonFields: types.AutomationCommonFields{
-					Schedule:        fields["schedule"].Provider.Get(),
-					Disabled:        !enabled,
-					BackfillEnabled: backfill,
-				},
-				Script:         string(scriptContent),
-				ScriptLanguage: lang,
+				Name:            fields["name"].Provider.Get(),
+				Description:     fields["description"].Provider.Get(),
+				Labels:          scaffoldcreate.GetLabelsFromField(fields["labels"]),
+				Schedule:        fields["schedule"].Provider.Get(),
+				Disabled:        !enabled,
+				BackfillEnabled: backfill,
+				Script:          string(scriptContent),
+				ScriptLanguage:  lang,
 			})
 			return new.ID, "", err
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		},
 	)
@@ -208,18 +200,16 @@ func delete() action.Pair {
 			return connection.Client.DeleteScheduledScript(id)
 		},
 		func(params scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListScheduledScripts(params.QueryOptions)
+			lr, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListScheduledScripts)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		}, scaffolddelete.Options{
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }
@@ -268,8 +258,7 @@ func edit() action.Pair {
 				return connection.Client.GetScheduledScript(id)
 			},
 			FetchSub: func() (items []types.ScheduledScript, err error) {
-				list, err := connection.Client.ListScheduledScripts(types.QueryOptions{})
-				return list.Results, err
+				return client.Collect(types.QueryOptions{}, connection.Client.ListScheduledScripts, -1)
 			},
 			GetFieldSub: func(item types.ScheduledScript, fieldKey string) (value string, err error) {
 				switch fieldKey {
@@ -321,12 +310,11 @@ func edit() action.Pair {
 				return data.Name, err
 			},
 		},
-		scaffoldedit.Options{CommonOptions: scaffold.CommonOptions{
+		scaffoldedit.Options{
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
 				XPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-			},
-		}})
+			}})
 }
 
 func getBackfillFlags(fs *pflag.FlagSet) (enable, disable bool, err error) {
@@ -351,11 +339,11 @@ func cancel() action.Pair {
 		"Cancel one or several scripts by ID, killing any active runs.",
 		"script",
 		func(_ *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListScheduledScripts(types.QueryOptions{})
+			lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListScheduledScripts, -1)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		func(IDs []string, _ *pflag.FlagSet) (results []scaffold.Result, _ error) {
 			results = make([]scaffold.Result, len(IDs))
@@ -369,12 +357,10 @@ func cancel() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "cancel",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Use: "cancel",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }
@@ -390,12 +376,12 @@ func backfillToggle() action.Pair {
 			if err != nil {
 				return nil, err
 			}
-			l, err := connection.Client.ListScheduledScripts(types.QueryOptions{})
+			l, err := client.Collect(types.QueryOptions{}, connection.Client.ListScheduledScripts, -1)
 			if err != nil {
 				return nil, err
 			}
-			itms := make([]types.ScheduledScript, 0, len(l.Results))
-			for _, s := range l.Results {
+			itms := make([]types.ScheduledScript, 0, len(l))
+			for _, s := range l {
 				if enable && s.BackfillEnabled {
 					continue
 				} else if disable && !s.BackfillEnabled {
@@ -440,18 +426,16 @@ func backfillToggle() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "backfill",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool("enable", false, "enable backfill")
-					fs.Bool("disable", false, "disable backfill")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-				},
+			Use: "backfill",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool("enable", false, "enable backfill")
+				fs.Bool("disable", false, "disable backfill")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				_, _, err = getBackfillFlags(fs)
@@ -465,30 +449,25 @@ func clear() action.Pair {
 		"Clear the execution results (including errors and state) for one or several scripts.",
 		"script",
 		func(_ *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListScheduledScripts(types.QueryOptions{})
+			lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListScheduledScripts, -1)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		func(IDs []string, _ *pflag.FlagSet) (results []scaffold.Result, _ error) {
 			results = make([]scaffold.Result, len(IDs))
 			for i, ID := range IDs {
-				if err := connection.Client.ClearScheduledScriptResults(ID); err != nil {
-					results[i] = scaffold.Result{Success: false, Output: err.Error()}
-				} else {
-					results[i] = scaffold.Result{Success: true, Output: fmt.Sprintf("successfully cleared results for script %s", ID)}
-				}
+				response, err := connection.Client.ClearScheduledScriptResults(ID)
+				results[i] = clearresults.ToResult("script", ID, response, err)
 			}
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "clear",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Use: "clear",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }

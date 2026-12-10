@@ -45,8 +45,8 @@ var (
 type VectorConfig struct {
 	Model                string
 	Endpoint             string
-	Token                string
-	Timeout              int // HTTP timeout in seconds (default: 30)
+	Token                string `json:"-"` // omit the token in any reporting
+	Timeout              int    // HTTP timeout in seconds (default: 30)
 	Retry_Attempts       int
 	Passthrough_On_Error bool // Passthrough entries that fail to embed instead of dropping them
 }
@@ -198,12 +198,9 @@ func (vp *VectorProc) getEmbeddings(inputs []string) ([][]float64, error) {
 		return nil, err
 	}
 
-	attempts := vp.Retry_Attempts
-	if attempts < 1 {
-		attempts = 1
-	}
+	attempts := max(vp.Retry_Attempts, 1)
 	var lastErr error
-	for attempt := 0; attempt < attempts; attempt++ {
+	for attempt := range attempts {
 		if attempt > 0 {
 			time.Sleep(vectorBackoff(attempt))
 		}

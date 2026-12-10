@@ -19,6 +19,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/group"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
@@ -157,11 +158,7 @@ func GenerateAction(use, short, long string,
 // NavRun is the Run function for all Navs (nodes).
 // It checks for the --no-interactive flag and initializes Mother with the command as her pwd if script is unset.
 var NavRun = func(cmd *cobra.Command, args []string) error {
-	noInteractive, err := cmd.Flags().GetBool(ft.NoInteractive.Name())
-	if err != nil {
-		return err
-	}
-	if noInteractive {
+	if !state.Interactive() {
 		cmd.Help()
 		return nil
 	}

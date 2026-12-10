@@ -9,8 +9,11 @@
 package types
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -42,8 +45,34 @@ type ScheduledError struct {
 	Timestamp time.Time
 }
 
+// BulkDeleteSkipReason is the enumerated reasons an individual ID was skipped.
+type BulkDeleteSkipReason string
+
+const (
+	// BulkDeleteSkipUnknown means something has gone horribly wrong for this specific result.
+	BulkDeleteSkipUnknown BulkDeleteSkipReason = "unknown"
+	// BulkDeleteSkipNotFound means the ID matched nothing the user could act on:
+	// it never existed, was already deleted, or is not visible to them.
+	BulkDeleteSkipNotFound BulkDeleteSkipReason = "not_found"
+	// BulkDeleteSkipPermissionDenied means the user can see the asset, but may not delete it.
+	BulkDeleteSkipPermissionDenied BulkDeleteSkipReason = "permission_denied"
+)
+
+// BulkDeleteSkip contains the ID of an item that was skipped and why.
+type BulkDeleteSkip struct {
+	ID     string
+	Reason BulkDeleteSkipReason
+}
+
+// ClearResultsResponse answers requests that clear automation results with the number of items
+// successfully deleted and which items were skipped and why.
+type ClearResultsResponse struct {
+	Deleted int32
+	Skipped []BulkDeleteSkip
+}
+
 type FlowNodeResult struct {
-	Payload map[string]interface{}
+	Payload map[string]any
 	ID      int    // the node ID
 	Type    string // the type of node, e.g. RunQuery
 	Log     string
@@ -75,12 +104,12 @@ type FlowParseRequest struct {
 type FlowParseResponse struct {
 	OK bool
 
-	OutputPayloads map[int]map[string]interface{}
+	OutputPayloads map[int]map[string]any
 
 	// InitialPayload defines a payload to be passed in to any
 	// nodes with no dependencies, i.e. the nodes which will run
 	// first.
-	InitialPayload map[string]interface{}
+	InitialPayload map[string]any
 
 	// Failures contains a map of node ID to failure for any nodes
 	// which failed to parse.  Note that parsing continues as much
@@ -147,13 +176,53 @@ func (f NodeParseError) String() string {
 	return f.Err
 }
 
+// SMTP connection encryption modes for UserMailConfig.Encryption.
+const (
+	MailEncryptionNone     string = `none`     // plaintext, never upgrade
+	MailEncryptionStartTLS string = `starttls` // plaintext connect, STARTTLS required
+	MailEncryptionTLS      string = `tls`      // TLS from the first byte (SMTPS, usually port 465)
+)
+
+var (
+	ErrMailNoServer          = errors.New("must specify a mail server")
+	ErrMailInvalidPort       = errors.New("must specify a valid mail server port")
+	ErrMailInvalidEncryption = errors.New("invalid mail encryption mode")
+)
+
 type UserMailConfig struct {
 	Server             string
 	Port               int
 	Username           string
 	Password           string
-	UseTLS             bool
+	UseTLS             bool // legacy, used only when Encryption is empty: true means STARTTLS
 	InsecureSkipVerify bool
+	Encryption         string `json:",omitempty"` // one of the MailEncryption* modes; overrides UseTLS
+}
+
+// Validate checks that the config names a server, a valid port, and a known encryption mode.
+func (c UserMailConfig) Validate() error {
+	if c.Server == `` {
+		return ErrMailNoServer
+	}
+	if c.Port <= 0 || c.Port > 0xffff {
+		return ErrMailInvalidPort
+	}
+	switch c.Encryption {
+	case ``, MailEncryptionNone, MailEncryptionStartTLS, MailEncryptionTLS:
+	default:
+		return fmt.Errorf("%w %q", ErrMailInvalidEncryption, c.Encryption)
+	}
+	return nil
+}
+
+// EncryptionMode returns the effective encryption mode, falling back to UseTLS when Encryption is empty.
+func (c UserMailConfig) EncryptionMode() string {
+	if c.Encryption != `` {
+		return c.Encryption
+	} else if c.UseTLS {
+		return MailEncryptionStartTLS
+	}
+	return MailEncryptionNone
 }
 
 type UserMail struct {
@@ -164,6 +233,7 @@ type UserMail struct {
 	Subject     string
 	Body        string
 	Attachments []UserMailAttachment
+	Config      *UserMailConfig `json:",omitempty"` // optional per-message SMTP config; nil uses the sender's saved settings
 }
 
 func (um UserMail) Validate() error {
@@ -173,13 +243,16 @@ func (um UserMail) Validate() error {
 	if len(um.To) == 0 {
 		return errors.New("no recepients")
 	}
-	for _, v := range um.To {
-		if v == `` {
-			return errors.New("Invalid recepient")
-		}
+	if slices.Contains(um.To, ``) {
+		return errors.New("Invalid recepient")
 	}
 	for _, v := range um.Attachments {
 		if err := v.Validate(); err != nil {
+			return err
+		}
+	}
+	if um.Config != nil {
+		if err := um.Config.Validate(); err != nil {
 			return err
 		}
 	}
@@ -405,6 +478,35 @@ type ScheduledScriptResults struct {
 	PersistentMaps    map[string]map[string]any // a place to stash variables between runs
 }
 
+// A LibraryFileRequest describes a file in a Git repo to be fetched.
+type LibraryFileRequest struct {
+	// Repository is the URL of the repository.
+	// Empty selects the Library-Repository setting.
+	Repository string
+	// Commit is the full, 40-character hex ID of a commit.
+	// Branch and tag names are refused.
+	// Empty selects the Library-Commit setting, or HEAD.
+	Commit string
+	// Path is the file's path from the root of the repository. It is required.
+	Path string
+}
+
+// Validate checks that the request has a Path and, if set, its commit is a full commit ID.
+func (req LibraryFileRequest) Validate() error {
+	if req.Path == "" {
+		return errors.New("Path is required")
+	} else if _, err := url.Parse(req.Repository); err != nil {
+		return err
+	} else if req.Commit != "" {
+		if len(req.Commit) != 40 {
+			return fmt.Errorf("Commit %q is not a full, 40-character commit ID", req.Commit)
+		} else if _, err := hex.DecodeString(req.Commit); err != nil {
+			return fmt.Errorf("Commit %q is not a hex commit ID", req.Commit)
+		}
+	}
+	return nil
+}
+
 // Flow represents a flow-type automation to run on a schedule.
 type Flow struct {
 	CommonFields
@@ -473,40 +575,22 @@ type AutomationDebugRequest struct {
 }
 
 // ScheduledSearchListResponse is the response type for listing scheduled searches.
-type ScheduledSearchListResponse struct {
-	BaseListResponse
-	Results []ScheduledSearch
-}
+type ScheduledSearchListResponse = ListResponse[ScheduledSearch]
 
 // ScheduledSearchResultsListResponse is the response type for listing scheduled search results.
-type ScheduledSearchResultsListResponse struct {
-	BaseListResponse
-	Results []ScheduledSearchResults
-}
+type ScheduledSearchResultsListResponse = ListResponse[ScheduledSearchResults]
 
 // ScheduledScriptListResponse is the response type for listing scheduled searches.
-type ScheduledScriptListResponse struct {
-	BaseListResponse
-	Results []ScheduledScript
-}
+type ScheduledScriptListResponse = ListResponse[ScheduledScript]
 
 // ScheduledScriptResultsListResponse is the response type for listing scheduled search results.
-type ScheduledScriptResultsListResponse struct {
-	BaseListResponse
-	Results []ScheduledScriptResults
-}
+type ScheduledScriptResultsListResponse = ListResponse[ScheduledScriptResults]
 
 // FlowListResponse is the response type for listing scheduled searches.
-type FlowListResponse struct {
-	BaseListResponse
-	Results []Flow
-}
+type FlowListResponse = ListResponse[Flow]
 
 // FlowResultsListResponse is the response type for listing scheduled search results.
-type FlowResultsListResponse struct {
-	BaseListResponse
-	Results []FlowResults
-}
+type FlowResultsListResponse = ListResponse[FlowResults]
 
 // SearchAgentCheckin is the type sent by the searchagent to the
 // webserver. It contains the search agent's config and information

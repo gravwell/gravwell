@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/confirmation"
@@ -24,9 +25,9 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/listitem"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
-	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/treeutils"
 	"github.com/gravwell/gravwell/v4/ingest/log"
@@ -67,74 +68,96 @@ type membershipChanges struct {
 func modGroupUsers(use, short, long string, aliases []string, add bool) action.Pair {
 	pair := action.NewPair(treeutils.GenerateAction(use, short, long,
 		func(c *cobra.Command, args []string) error {
-			x, err := c.Flags().GetBool(ft.NoInteractive.Name())
+			givenUIDs, err := c.Flags().GetUintSlice("uid")
 			if err != nil {
 				clilog.GetFlag(err)
 			}
-
-			uids, err := c.Flags().GetUintSlice("uid")
+			givenGIDs, err := c.Flags().GetUintSlice("gid")
 			if err != nil {
 				clilog.GetFlag(err)
 			}
-			gids, err := c.Flags().GetUintSlice("gid")
-			if err != nil {
-				clilog.GetFlag(err)
-			}
-			if len(uids) < 1 || len(gids) < 1 {
-				if x { // if we are in no-interactive, this is fatal
+			if len(givenUIDs) < 1 || len(givenGIDs) < 1 {
+				if !state.Interactive() { // if we are in no-interactive, this is fatal
 					return errors.New("you must specify at least one group (--gid) and at least one user (--uid)")
 				}
 				return mother.Spawn(c.Root(), c, args)
 			}
 			if add {
-				clilog.Writer.Info("Autonomously adding users to groups", log.KV("UIDs", uids), log.KV("GIDs", gids))
+				clilog.Writer.Info("Autonomously adding users to groups", log.KV("UIDs", givenUIDs), log.KV("GIDs", givenGIDs))
 			} else {
-				clilog.Writer.Info("Autonomously removing users from groups", log.KV("UIDs", uids), log.KV("GIDs", gids))
+				clilog.Writer.Info("Autonomously removing users from groups", log.KV("UIDs", givenUIDs), log.KV("GIDs", givenGIDs))
 			}
 
-			var successes uint
-			for _, gid := range gids {
+			// validate IDs so we can fast fail
+			validGIDs, validUIDs := make([]int32, len(givenGIDs)), make([]int32, len(givenUIDs))
+			for i, gid := range givenGIDs {
 				if gid > math.MaxInt32 {
 					return errors.New("Group IDs must satisfy 0 < gid <=" + strconv.FormatInt(math.MaxInt32, 10))
 				}
-				for _, uid := range uids {
-					if uid > math.MaxInt32 {
-						return errors.New("User IDs must satisfy 0 < uid <=" + strconv.FormatInt(math.MaxInt32, 10))
-					}
-					if add {
-						if err := connection.Client.AddUserToGroup(int32(uid), int32(gid)); err != nil {
-							fmt.Fprintf(c.ErrOrStderr(), "Failed to add user ID %d to group %d: %v\n", uid, gid, err)
-						} else {
-							// the user may have already been a part of this group, but we can't tell so.... Job's done.
-							fmt.Fprintf(c.OutOrStdout(), "Added user ID %d to group %d\n", uid, gid)
-							successes += 1
-						}
-					} else {
-						if err := connection.Client.DeleteUserFromGroup(int32(uid), int32(gid)); err != nil {
-							fmt.Fprintf(c.ErrOrStderr(), "Failed to remove user ID %d from group %d: %v\n", uid, gid, err)
-						} else {
-							// the user may not exist in this group, but we can't tell so.... Job's done.
-							fmt.Fprintf(c.OutOrStdout(), "Removed user ID %d from group %d\n", uid, gid)
-							successes += 1
-						}
-					}
+				validGIDs[i] = int32(gid)
+			}
+			for i, uid := range givenUIDs {
+				if uid > math.MaxInt32 {
+					return errors.New("User IDs must satisfy 0 < uid <=" + strconv.FormatInt(math.MaxInt32, 10))
+				}
+				validUIDs[i] = int32(uid)
+			}
 
+			results, failures := changeMembership(add, validUIDs, validGIDs)
+			for _, res := range results {
+				if res.Success {
+					fmt.Fprintln(c.OutOrStdout(), res.Output)
+				} else {
+					fmt.Fprintln(c.ErrOrStderr(), res.Output)
 				}
 			}
 
-			if successes == 0 {
-				return errors.New("all requested group changes failed")
-			}
-			return nil
-		}, treeutils.GenerateActionOptions{NodeOptions: treeutils.NodeOptions{
+			// any failed pair fails the command, so scripts don't mistake a partial change for a full one
+			return scaffold.ResultsError(failures, uint(len(results)))
+		}, treeutils.GenerateActionOptions{
 			CommandAliases: aliases,
 			// modifying group membership is currently restricted to admins, matching admin.go's pattern
-			Requirements: annotations.Requirements{UserIsAdmin: true},
-		}}),
+			Requirements: annotations.Requirements{UserIsAdmin: true}}),
 		newMembershipChangesInteractive(add))
 
 	pair.Action.Flags().AddFlagSet(membershipFlagset(add))
 	return pair
+}
+
+// changeMembership adds/removes each user to/from each group.
+// Extracted to ensure uniformity across interactivity states.
+func changeMembership(add bool, uids, gids []int32) (results []scaffold.Result, failures uint) {
+	results = make([]scaffold.Result, 0, len(uids)*len(gids))
+	for _, gid := range gids {
+		for _, uid := range uids {
+			var res scaffold.Result
+			if add {
+				if err := connection.Client.AddUserToGroup(uid, gid); err != nil {
+					res.Output = fmt.Sprintf("Failed to add user ID %d to group %d: %v", uid, gid, err)
+				} else {
+					// the user may have already been a part of this group, but we can't tell so.... Job's done.
+					res = scaffold.Result{Output: fmt.Sprintf("Added user ID %d to group %d", uid, gid), Success: true}
+				}
+			} else {
+				err := connection.Client.DeleteUserFromGroup(uid, gid)
+				switch {
+				case errors.Is(err, client.ErrNotFound):
+					// the backend 404s when the user is not in the group (or does not exist),
+					// which is the end state we want anyways
+					res = scaffold.Result{Output: fmt.Sprintf("User ID %d is not in group %d", uid, gid), Success: true}
+				case err != nil:
+					res.Output = fmt.Sprintf("Failed to remove user ID %d from group %d: %v", uid, gid, err)
+				default:
+					res = scaffold.Result{Output: fmt.Sprintf("Removed user ID %d from group %d", uid, gid), Success: true}
+				}
+			}
+			if !res.Success {
+				failures++
+			}
+			results = append(results, res)
+		}
+	}
+	return results, failures
 }
 
 func newMembershipChangesInteractive(add bool) *membershipChanges {
@@ -166,26 +189,26 @@ func (m *membershipChanges) SetArgs(parentFS *pflag.FlagSet, tokens []string, wi
 	// TODO we need to check for flags for preselections!
 
 	// build each list from the set of users and groups
-	glr, err := connection.Client.ListGroups(types.QueryOptions{})
+	glr, err := client.Collect(types.QueryOptions{}, connection.Client.ListGroups, -1)
 	if err != nil {
 		return "", nil, err
-	} else if len(glr.Results) < 1 {
+	} else if len(glr) < 1 {
 		return "", nil, errors.New("no groups available. Please create one before attempting to change its users")
 	}
-	ulr, err := connection.Client.ListUsers(types.QueryOptions{})
+	ulr, err := client.Collect(types.QueryOptions{}, connection.Client.ListUsers, -1)
 	if err != nil {
 		return "", nil, err
-	} else if len(ulr.Results) < 1 {
+	} else if len(ulr) < 1 {
 		clilog.Writer.Warn("membershipChanges made it to SetArgs with zero users!", scaffold.IdentifyCaller())
 		return "", nil, errors.New("I don't know how you managed to get here with zero users, but you have no users to modify the group membership of")
 	}
 
 	// build the user list
-	userItems := make([]multiselectlist.SelectableItem[int32], len(ulr.Results))
+	userItems := make([]multiselectlist.SelectableItem[int32], len(ulr))
 	GIDToUIDs := make(map[int32][]int32) // inverse user -> groups mapping so we don't have to hit the backend again
 	{
 		var grpIDssb strings.Builder // reused each cycle
-		for i, user := range ulr.Results {
+		for i, user := range ulr {
 			grpIDssb.Reset()
 			for _, grp := range user.Groups {
 				fmt.Fprint(&grpIDssb, grp.ID, " ")
@@ -209,9 +232,9 @@ func (m *membershipChanges) SetArgs(parentFS *pflag.FlagSet, tokens []string, wi
 	m.users.Title = "Users"
 
 	// build the group list
-	groupItems := make([]multiselectlist.SelectableItem[int32], len(glr.Results))
+	groupItems := make([]multiselectlist.SelectableItem[int32], len(glr))
 	{
-		for i, grp := range glr.Results {
+		for i, grp := range glr {
 			desc := "(no users)"
 			uids := GIDToUIDs[grp.ID]
 			if len(uids) > 0 {
@@ -313,35 +336,11 @@ func (m *membershipChanges) Update(msg tea.Msg) tea.Cmd {
 			return cmd
 		}
 		if submit { // for each group, attempt to add each user
-			var resultCmds []tea.Cmd
-			var successes uint
-			for _, gid := range m.selectedGIDs {
-				for _, uid := range m.selectedUIDs {
-					if m.add {
-						if err := connection.Client.AddUserToGroup(int32(uid), int32(gid)); err != nil {
-							resultCmds = append(resultCmds, tea.Printf("Failed to add user ID %d to group %d: %v", uid, gid, err))
-						} else {
-							// the user may have already been a part of this group, but we can't tell so.... Job's done.
-							resultCmds = append(resultCmds, tea.Printf("Added user ID %d to group %d", uid, gid))
-							successes += 1
-						}
-					} else {
-						if err := connection.Client.DeleteUserFromGroup(int32(uid), int32(gid)); err != nil {
-							resultCmds = append(resultCmds, tea.Printf("Failed to remove user ID %d from group %d: %v", uid, gid, err))
-						} else {
-							resultCmds = append(resultCmds, tea.Printf("Removed user ID %d from group %d", uid, gid))
-							successes += 1
-						}
-					}
-
-				}
-			}
-			if successes == 0 {
-				resultCmds = append(resultCmds, tea.Println("All requested group changes failed"))
-			} else {
+			results, failures := changeMembership(m.add, m.selectedUIDs, m.selectedGIDs)
+			if failures == 0 {
 				m.stage = stgDone
 			}
-			return tea.Batch(cmd, tea.Sequence(resultCmds...))
+			return tea.Batch(cmd, scaffold.TeaPrintlnResults(results))
 		}
 		// return to the selected stage
 		m.stage = stage(choice)

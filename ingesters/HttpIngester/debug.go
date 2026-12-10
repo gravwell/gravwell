@@ -3,13 +3,16 @@ package main
 import (
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 
 	"github.com/crewjam/rfc5424"
 	"github.com/gravwell/gravwell/v4/ingest/log"
+	"github.com/gravwell/gravwell/v4/ingesters/utils/clientip"
+	"github.com/gravwell/gravwell/v4/utils/trustedproxy"
 )
+
+const redacted = `REDACTED`
 
 var DefaultDebugLogger debugLogger
 
@@ -43,9 +46,7 @@ func (d *debugLoggingMiddlware) ServeHTTP(w http.ResponseWriter, r *http.Request
 	if d.allRequests || responseCode(w) >= 400 {
 		rkv := requestKV(w, r)
 		d.logger.Debug("http debug", rkv...)
-		for k, v := range r.Header {
-			d.logger.Debug(fmt.Sprintf("%v: %v", k, v))
-		}
+		logRequestHeaders(d.logger, r)
 	}
 }
 
@@ -61,15 +62,13 @@ func newDebugLoggingHandler(next handleFunc, logger debugLogger) *debugLoggingHa
 	}
 }
 
-func (d *debugLoggingHandler) Handle(h *handler, rh routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader, ip net.IP) {
-	d.next(h, rh, w, r, rdr, ip)
+func (d *debugLoggingHandler) Handle(h *handler, rh routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader) {
+	d.next(h, rh, w, r, rdr)
 
 	if responseCode(w) >= 400 {
 		rkv := requestKV(w, r)
 		d.logger.Debug("http debug", rkv...)
-		for k, v := range r.Header {
-			d.logger.Debug(fmt.Sprintf("%v: %v", k, v))
-		}
+		logRequestHeaders(d.logger, r)
 	}
 }
 
@@ -95,9 +94,7 @@ func (d *debugLoggingAuther) AuthRequest(r *http.Request) error {
 		}
 		rkv := requestKV(rw, r)
 		d.logger.Debug("http debug", rkv...)
-		for k, v := range r.Header {
-			d.logger.Debug(fmt.Sprintf("%v: %v", k, v))
-		}
+		logRequestHeaders(d.logger, r)
 	}
 
 	return err
@@ -108,9 +105,7 @@ func (d *debugLoggingAuther) Login(w http.ResponseWriter, r *http.Request) {
 	if responseCode(w) >= 400 {
 		rkv := requestKV(w, r)
 		d.logger.Debug("http debug", rkv...)
-		for k, v := range r.Header {
-			d.logger.Debug(fmt.Sprintf("%v: %v", k, v))
-		}
+		logRequestHeaders(d.logger, r)
 	}
 }
 
@@ -157,8 +152,9 @@ func (t *trackingRC) Close() error {
 
 type trackingRW struct {
 	http.ResponseWriter
-	code  int
-	bytes int
+	code   int
+	bytes  int
+	client *trustedproxy.Client // set by the handler once it resolves the client
 }
 
 func (trw *trackingRW) WriteHeader(code int) {
@@ -179,18 +175,75 @@ func (trw *trackingRW) Write(b []byte) (r int, err error) {
 // This should be run after writing the response (eg in a defered func) in
 // order to capture the response code and bytes read.
 func requestKV(w http.ResponseWriter, r *http.Request) []rfc5424.SDParam {
-	params := make([]rfc5424.SDParam, 0, 5)
+	params := make([]rfc5424.SDParam, 0, 8)
 	if trw, ok := w.(*trackingRW); ok {
 		params = append(params, log.KV("code", trw.code))
 	}
 	if trc, ok := r.Body.(*trackingRC); ok {
 		params = append(params, log.KV("bytes", trc.bytes))
 	}
-	return append(params,
+	params = append(params,
 		log.KV("method", r.Method),
-		log.KV("url", r.URL.RequestURI()),
-		log.KV("ip", getRemoteIP(r)),
+		log.KV("url", redactedRequestURI(r)),
 	)
+	return append(params, clientip.KVs("ip", loggedClient(w, r))...)
+}
+
+// loggedClient returns the client the handler resolved for r. Middleware that
+// wraps the handler holds the request from before the client was attached, so it
+// is read from the trackingRW. A request the handler did not resolve, such as a
+// health check or a throttled request, logs its TCP peer.
+func loggedClient(w http.ResponseWriter, r *http.Request) trustedproxy.Client {
+	if trw, ok := w.(*trackingRW); ok && trw.client != nil {
+		return *trw.client
+	}
+
+	return requestClient(r)
+}
+
+// redactedRequestURI returns the request path and query for logging with every
+// query value masked, since preshared-parameter listeners and the HEC health
+// check carry their token in the query.
+func redactedRequestURI(r *http.Request) string {
+	q := r.URL.Query()
+	if len(q) == 0 {
+		return r.URL.EscapedPath()
+	}
+	for _, vs := range q {
+		for i := range vs {
+			vs[i] = redacted
+		}
+	}
+	return r.URL.EscapedPath() + "?" + q.Encode()
+}
+
+// loggableHeaders are the request headers whose values are safe to log. Every
+// other header value is masked, because auth tokens can travel in any header
+// (preshared-header listeners let the operator pick the header name).
+var loggableHeaders = map[string]bool{
+	"Accept":                   true,
+	"Accept-Encoding":          true,
+	"Connection":               true,
+	"Content-Encoding":         true,
+	"Content-Length":           true,
+	"Content-Type":             true,
+	"Transfer-Encoding":        true,
+	"User-Agent":               true,
+	"X-Forwarded-For":          true,
+	"X-Real-Ip":                true,
+	"X-Splunk-Request-Channel": true,
+}
+
+// logRequestHeaders writes one debug line per request header, masking the
+// values of headers not in loggableHeaders.
+func logRequestHeaders(lgr debugLogger, r *http.Request) {
+	for k, v := range r.Header {
+		if loggableHeaders[http.CanonicalHeaderKey(k)] {
+			lgr.Debug(fmt.Sprintf("%v: %v", k, v))
+		} else {
+			lgr.Debug(fmt.Sprintf("%v: [%s]", k, redacted))
+		}
+	}
 }
 
 func responseCode(w http.ResponseWriter) int {

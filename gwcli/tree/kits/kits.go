@@ -22,6 +22,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -67,20 +68,18 @@ func listAction() action.Pair {
 	return scaffoldlist.NewListAction(
 		"list installed and staged kits", "Lists system kits visible to you or, if you are an admin, available on this system.",
 		types.KitState{}, func(fs *pflag.FlagSet, param scaffoldlist.DataParameters) ([]types.KitState, error) {
-			kits, err := connection.Client.ListKits(param.QueryOptions)
+			kits, err := scaffold.CollectToLimit(param.QueryOptions, connection.Client.ListKits)
 			if err != nil {
 				return nil, err
 			}
-			return kits.Results, nil
+			return kits, nil
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Aliases: []string{"get"},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.KitRead},
-					XPermissions: []types.Capability{types.KitRead},
-				},
+			Aliases: []string{"get"},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.KitRead},
+				XPermissions: []types.Capability{types.KitRead},
 			},
 			DefaultColumns: []string{
 				"CommonFields.ID",
@@ -109,12 +108,12 @@ func uninstall() action.Pair {
 			return connection.Client.DeleteKit(ID)
 		},
 		func(params scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			pkgs, err := connection.Client.ListKits(params.QueryOptions)
+			pkgs, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListKits)
 			if err != nil {
 				return nil, err
 			}
-			var items = make([]multiselectlist.SelectableItem[string], len(pkgs.Results))
-			for i, kit := range pkgs.Results {
+			var items = make([]multiselectlist.SelectableItem[string], len(pkgs))
+			for i, kit := range pkgs {
 				items[i] = &listitem.Generic{
 					Selected_:  false,
 					ID_:        kit.ID,
@@ -124,18 +123,16 @@ func uninstall() action.Pair {
 			}
 			return items, nil
 		}, scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "uninstall",
-				Aliases: []string{"delete", "remove"},
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool("force", false, "Delete the kit even if it has modified items.")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.KitRead, types.KitWrite},
-					XPermissions: []types.Capability{types.KitWrite},
-				},
+			Use:     "uninstall",
+			Aliases: []string{"delete", "remove"},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool("force", false, "Delete the kit even if it has modified items.")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.KitRead, types.KitWrite},
+				XPermissions: []types.Capability{types.KitWrite},
 			},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 		})
@@ -148,12 +145,12 @@ func install() action.Pair {
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
 			all, err := addtlFlags.GetBool(scaffold.FlagNameAllData)
 			clilog.GetFlag(err)
-			ks, err := connection.Client.ListKits(types.QueryOptions{All: all})
+			ks, err := client.Collect(types.QueryOptions{All: all}, connection.Client.ListKits, -1)
 			if err != nil {
 				return nil, err
 			}
 			items := []multiselectlist.SelectableItem[string]{}
-			for _, kit := range ks.Results {
+			for _, kit := range ks {
 				if kit.Installed {
 					continue
 				}
@@ -231,14 +228,12 @@ func upload() action.Pair {
 			return ks.Name + " (ID: " + ks.ID + ")", "", nil
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:   "upload",
-				Short: "upload a kit file",
-				Long:  "Upload a kit file and stage it for installation.",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.KitWrite},
-					XPermissions: []types.Capability{types.KitWrite},
-				},
+			Use:   "upload",
+			Short: "upload a kit file",
+			Long:  "Upload a kit file and stage it for installation.",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.KitWrite},
+				XPermissions: []types.Capability{types.KitWrite},
 			},
 		},
 	)
@@ -250,7 +245,7 @@ func pull() action.Pair {
 		"Pull a remote kit and stage it for installation in the local system.",
 		"kit",
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListRemoteKits(false)
+			lr, err := connection.Client.ListRemoteKits(false, types.RemoteKitListQueryOptions{})
 			if err != nil {
 				return nil, err
 			}
@@ -280,12 +275,10 @@ func pull() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "pull",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.KitRead, types.KitWrite},
-					XPermissions: []types.Capability{types.KitWrite},
-				},
+			Use: "pull",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.KitRead, types.KitWrite},
+				XPermissions: []types.Capability{types.KitWrite},
 			},
 		})
 }
@@ -371,13 +364,13 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListDashboards(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListDashboards, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch dashboards", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
 
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -395,12 +388,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListTemplates(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListTemplates, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch templates", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -412,12 +405,12 @@ func build() action.Pair {
 				Order:    500,
 				Provider: &scaffoldcreate.MSLProvider{Options: scaffoldcreate.MSLOptions{
 					SetArgsInsertItems: func(currentItems []multiselectlist.SelectableItem[string]) (_ []multiselectlist.SelectableItem[string]) {
-						lr, err := connection.Client.ListActionables(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListActionables, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch actionables", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results)
+						return listitem.WrapAssets(lr)
 					},
 				},
 				},
@@ -429,12 +422,12 @@ func build() action.Pair {
 				Order:    480,
 				Provider: &scaffoldcreate.MSLProvider{Options: scaffoldcreate.MSLOptions{
 					SetArgsInsertItems: func(currentItems []multiselectlist.SelectableItem[string]) (_ []multiselectlist.SelectableItem[string]) {
-						lr, err := connection.Client.ListFlows(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListFlows, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch flows", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results)
+						return listitem.WrapAssets(lr)
 					},
 				},
 				},
@@ -452,12 +445,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListScheduledSearches(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListScheduledSearches, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch scheduled searches", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -475,12 +468,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListResources(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListResources, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch resources", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -498,12 +491,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListMacros(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListMacros, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch macros", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -521,12 +514,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListExtractions(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListExtractions, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch extractors", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -544,12 +537,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListFiles(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListFiles, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch files", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -567,12 +560,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListPlaybooks(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListPlaybooks, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch playbooks", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -590,12 +583,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListAgents(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListAgents, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch agents", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -613,12 +606,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListAgentSkills(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListAgentSkills, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch agent skills", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -636,12 +629,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListSavedQueries(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListSavedQueries, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch saved queries", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -659,12 +652,12 @@ func build() action.Pair {
 								preselections[x] = true
 							}
 						}
-						lr, err := connection.Client.ListAlerts(types.QueryOptions{All: true})
+						lr, err := client.Collect(types.QueryOptions{All: true}, connection.Client.ListAlerts, -1)
 						if err != nil {
 							clilog.Writer.Warn("failed to fetch alert", scaffold.IdentifyCaller(), log.KVErr(err))
 							return nil
 						}
-						return listitem.WrapAssets(lr.Results, preselections)
+						return listitem.WrapAssets(lr, preselections)
 					},
 				},
 				},
@@ -719,10 +712,8 @@ func build() action.Pair {
 			var iconID string
 			if iconPath := strings.TrimSpace(fields["icon"].Provider.Get()); iconPath != "" {
 				resp, err := connection.Client.CreateFile(types.File{
-					CommonFields: types.CommonFields{
-						Name:        "Kit Icon (" + fields["name"].Provider.Get() + ")",
-						Description: "Icon for locally built kit " + fields["name"].Provider.Get() + " (KitID: " + fields["kit ID"].Provider.Get() + ")",
-					},
+					Name:        "Kit Icon (" + fields["name"].Provider.Get() + ")",
+					Description: "Icon for locally built kit " + fields["name"].Provider.Get() + " (KitID: " + fields["kit ID"].Provider.Get() + ")",
 				})
 				if err != nil {
 					clilog.Writer.Error("failed to create icon as file", log.KVErr(err))
@@ -761,9 +752,7 @@ func build() action.Pair {
 			}
 
 			kbr := types.KitBuildRequest{
-				CommonFields: types.CommonFields{
-					Name: fields["name"].Provider.Get(),
-				},
+				Name:              fields["name"].Provider.Get(),
 				KitID:             fields["kit ID"].Provider.Get(),
 				Readme:            fields["readme"].Provider.Get(),
 				KitVersion:        int(kitVersion),
@@ -847,37 +836,35 @@ func build() action.Pair {
 			return fmt.Sprintf("created new kit %s (ID: %v/KitID: %v/Version: %v)", kbr.Name, resp.ID, kbr.KitID, kbr.KitVersion), "", nil
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "build",
-				Example: "build --kit-id=com.me.mykit --name=mykit " +
-					"--dashboards=dashboard-one-two-three-four,dashboard-yi-er-san-si " +
-					"--icon=/home/me/icon.png " +
-					"--download=/home/me/Downloads/",
-				Aliases: []string{"pack", "create", "new"},
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool("no-clobber", false, "Do not truncate files with matching names. Instead, return an error.")
-					fs.String(buildFlagRebuild, "", "Instead of composing a kit from scratch, re-execute a prior build request by its Kit ID. "+
-						"As embedded items cannot be selected individually, providing a new path (interactively or "+
-						"via --embedded-items) will clobber (or append to, if --"+buildFlagAppendEmbedded+" is given) existing embedded items.")
-					fs.Bool(buildFlagAppendEmbedded, false, "Only applies when --"+buildFlagRebuild+" or --"+buildFlagRepack+" are specified. "+
-						"If embedded items are specified, they will be appended to the current set instead of clobbering it.\n"+
-						"Mutually exclusive with "+buildFlagRebuild)
-					fs.String(buildFlagRepack, "", "Instead of composing a kit from scratch, build a kit based off a currently-installed kit by its (unique, not KitID) ID. "+
-						"As embedded items cannot be selected individually, providing a path (interactively or "+
-						"via --embedded-items) will clobber (or append to, if --"+buildFlagAppendEmbedded+" is given) existing embedded items.\n"+
-						"Mutually exclusive with "+buildFlagRebuild)
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					// we need list permissions on basically everything when in interactive mode
-					IPermissions: []types.Capability{types.KitBuild,
-						types.DashboardRead, types.TemplateRead, types.ActionableRead,
-						types.ScheduleRead, types.ResourceRead, types.MacroRead,
-						types.ExtractorRead, types.FileRead, types.PlaybookRead,
-						types.LibraryRead, types.AlertRead},
-					XPermissions: []types.Capability{types.KitBuild},
-				},
+			Use: "build",
+			Example: "build --kit-id=com.me.mykit --name=mykit " +
+				"--dashboards=dashboard-one-two-three-four,dashboard-yi-er-san-si " +
+				"--kit-icon=/home/me/icon.png " +
+				"--download=/home/me/Downloads/",
+			Aliases: []string{"pack", "create", "new"},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool("no-clobber", false, "Do not truncate files with matching names. Instead, return an error.")
+				fs.String(buildFlagRebuild, "", "Instead of composing a kit from scratch, re-execute a prior build request by its Kit ID. "+
+					"As embedded items cannot be selected individually, providing a new path (interactively or "+
+					"via --embedded-items) will clobber (or append to, if --"+buildFlagAppendEmbedded+" is given) existing embedded items.")
+				fs.Bool(buildFlagAppendEmbedded, false, "Only applies when --"+buildFlagRebuild+" or --"+buildFlagRepack+" are specified. "+
+					"If embedded items are specified, they will be appended to the current set instead of clobbering it.\n"+
+					"Mutually exclusive with "+buildFlagRebuild)
+				fs.String(buildFlagRepack, "", "Instead of composing a kit from scratch, build a kit based off a currently-installed kit by its (unique, not KitID) ID. "+
+					"As embedded items cannot be selected individually, providing a path (interactively or "+
+					"via --embedded-items) will clobber (or append to, if --"+buildFlagAppendEmbedded+" is given) existing embedded items.\n"+
+					"Mutually exclusive with "+buildFlagRebuild)
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				// we need list permissions on basically everything when in interactive mode
+				IPermissions: []types.Capability{types.KitBuild,
+					types.DashboardRead, types.TemplateRead, types.ActionableRead,
+					types.ScheduleRead, types.ResourceRead, types.MacroRead,
+					types.ExtractorRead, types.FileRead, types.PlaybookRead,
+					types.SavedQueryRead, types.AlertRead},
+				XPermissions: []types.Capability{types.KitBuild},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				// ensure we clobber any prior rebuild/repack request
@@ -891,31 +878,31 @@ func build() action.Pair {
 				if rebuild != "" && repack != "" {
 					return ft.MutuallyExclusive("--"+buildFlagRebuild, "--"+buildFlagRepack), nil
 				} else if rebuild != "" {
-					lr, err := connection.Client.ListKitBuildHistory(types.QueryOptions{
+					lr, err := client.Collect(types.QueryOptions{
 						Filters: []types.Filter{{Key: "KitID", Operation: "=", Values: []any{rebuild}}},
-					})
+					}, connection.Client.ListKitBuildHistory, -1)
 					if err != nil {
 						return "", err
 					}
-					if len(lr.Results) < 1 {
+					if len(lr) < 1 {
 						return "failed to find any build requests for kitID '" + rebuild + "'", nil
-					} else if len(lr.Results) > 1 {
+					} else if len(lr) > 1 {
 						clilog.Writer.Warn("found multiple build requests", log.KV("KitID", rebuild))
 					}
-					priorKBR = &lr.Results[0]
+					priorKBR = &lr[0]
 				} else if repack != "" {
-					lr, err := connection.Client.ListKits(types.QueryOptions{
+					lr, err := client.Collect(types.QueryOptions{
 						Filters: []types.Filter{{Key: "ID", Operation: "=", Values: []any{repack}}},
-					})
+					}, connection.Client.ListKits, -1)
 					if err != nil {
 						return "", err
 					}
-					if len(lr.Results) < 1 {
+					if len(lr) < 1 {
 						return "failed to find any build requests for kitID '" + repack + "'", nil
-					} else if len(lr.Results) > 1 {
+					} else if len(lr) > 1 {
 						clilog.Writer.Warn("found multiple build requests", log.KV("KitID", repack))
 					}
-					from := lr.Results[0]
+					from := lr[0]
 					// generate a build request from the named kit
 					priorKBR = &types.KitBuildRequest{
 						CommonFields: from.CommonFields,
@@ -927,7 +914,9 @@ func build() action.Pair {
 						Icon:         from.Icon,
 						Banner:       from.Banner,
 						Cover:        from.Cover,
-						ConfigMacros: from.ConfigMacros,
+					}
+					for _, cm := range from.ConfigMacros {
+						priorKBR.ConfigMacros = append(priorKBR.ConfigMacros, cm.KitConfigMacroCreate)
 					}
 
 					for _, item := range from.Items {
@@ -1013,10 +1002,8 @@ func collectEmbeddedItems(dirPath string, recur bool) ([]types.KitEmbeddedItem, 
 				return nil, err
 			}
 			items = append(items, types.KitEmbeddedItem{
-				KitItem: types.KitItem{
-					Name: filepath.Base(entry.Name()),
-					Type: types.KitAssetFile,
-				},
+				Name:    filepath.Base(entry.Name()),
+				Type:    types.KitAssetFile,
 				Content: content,
 			})
 		} else if recur {
@@ -1037,18 +1024,15 @@ func buildRequests() action.Pair {
 			"Note that only the most recent build request is stored for each unique kit ID (e.g. \"io.gravwell.foo\").",
 		types.KitBuildRequest{},
 		func(addtlFlags *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.KitBuildRequest, error) {
-			lr, err := connection.Client.ListKitBuildHistory(params.QueryOptions)
-			return lr.Results, err
+			return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListKitBuildHistory)
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "build-requests",
-				Aliases: []string{"list-build-requests", "list-builds", "build-request"},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.KitBuild},
-					XPermissions: []types.Capability{types.KitBuild},
-				},
+			Use:     "build-requests",
+			Aliases: []string{"list-build-requests", "list-builds", "build-request"},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.KitBuild},
+				XPermissions: []types.Capability{types.KitBuild},
 			},
 			DefaultColumns:    []string{"KitID", "KitVersion", "BuildDate"},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
@@ -1059,18 +1043,16 @@ func remote() action.Pair {
 	return scaffoldlist.NewListAction("list remote kits", "List kits available in the configured remote repository.",
 		types.KitMetadata{},
 		func(fs *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.KitMetadata, error) {
-			lr, err := connection.Client.ListRemoteKits(params.QueryOptions.All)
+			lr, err := connection.Client.ListRemoteKits(params.QueryOptions.All, types.RemoteKitListQueryOptions{})
 			return lr.Results, err
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "remotes",
-				Aliases: []string{"list-remotes", "remote", "list-remote"},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.KitRead},
-					XPermissions: []types.Capability{types.KitRead},
-				},
+			Use:     "remotes",
+			Aliases: []string{"list-remotes", "remote", "list-remote"},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.KitRead},
+				XPermissions: []types.Capability{types.KitRead},
 			},
 			DefaultColumns: []string{"ID", "KitID", "Name", "Description", "Version"},
 			QueryOptionsFlags: scaffold.QOOmit{
@@ -1087,19 +1069,19 @@ func download() action.Pair {
 		"Download a kit, remote or on the connected Gravwell system, into a local directory",
 		"kit ID",
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lrLocal, err := connection.Client.ListKits(types.QueryOptions{})
+			lrLocal, err := client.Collect(types.QueryOptions{}, connection.Client.ListKits, -1)
 			if err != nil {
 				clilog.Writer.Warn("failed to list local kits", log.KVErr(err))
 			}
-			lrRemote, err := connection.Client.ListRemoteKits(false)
+			lrRemote, err := connection.Client.ListRemoteKits(false, types.RemoteKitListQueryOptions{})
 			if err != nil {
 				clilog.Writer.Warn("failed to list remote kits", log.KVErr(err))
 			}
-			if len(lrLocal.Results) < 1 && len(lrRemote.Results) < 1 {
+			if len(lrLocal) < 1 && len(lrRemote.Results) < 1 {
 				return nil, errors.New("both local and remote kits failed to return any results")
 			}
-			items := make([]multiselectlist.SelectableItem[string], len(lrLocal.Results)+len(lrRemote.Results))
-			for i, k := range lrLocal.Results {
+			items := make([]multiselectlist.SelectableItem[string], len(lrLocal)+len(lrRemote.Results))
+			for i, k := range lrLocal {
 				items[i] = &listitem.Generic{
 					ID_:        k.ID,
 					Name:       k.Name,
@@ -1107,7 +1089,7 @@ func download() action.Pair {
 				}
 			}
 			for i, k := range lrRemote.Results {
-				items[i+len(lrLocal.Results)] = &listitem.Generic{
+				items[i+len(lrLocal)] = &listitem.Generic{
 					ID_:        k.ID,
 					Name:       k.Name,
 					SecondLine: "(remote) " + k.Description,
@@ -1137,18 +1119,16 @@ func download() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "download",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.String(ft.DirName, ".", ft.DirUsagePrefix+"place downloaded kits. Creates the directory if necessary.")
-					fs.Bool("no-clobber", false, "do not truncate files with matching names. Instead, return an error.")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.KitRead},
-					XPermissions: []types.Capability{types.KitRead},
-				},
+			Use: "download",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.String(ft.DirName, ".", ft.DirUsagePrefix+"place downloaded kits. Creates the directory if necessary.")
+				fs.Bool("no-clobber", false, "do not truncate files with matching names. Instead, return an error.")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.KitRead},
+				XPermissions: []types.Capability{types.KitRead},
 			}})
 }
 

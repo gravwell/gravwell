@@ -54,7 +54,7 @@ type TrapRecord struct {
 // variables.
 type SnmpVariable struct {
 	OID        string
-	Value      interface{}
+	Value      any
 	Type       gosnmp.Asn1BER
 	TypeString string
 }
@@ -102,6 +102,12 @@ func main() {
 				log.KV("listener", name), log.KVErr(err))
 		}
 
+		// gosnmp reports malformed packets, failed authentication and failed
+		// decryption through its own logger and nowhere else.  Without this
+		// those failures are invisible: the listener simply never produces an
+		// entry.  It is per packet and chatty, so it lands at debug.
+		snmpLog := gosnmp.NewLogger(gosnmpLogger{lg: ib.Logger, listener: name})
+
 		l := gosnmp.NewTrapListener()
 		l.Params = &gosnmp.GoSNMP{
 			Transport:          "udp",
@@ -111,17 +117,32 @@ func main() {
 			ExponentialTimeout: true,
 			MaxOids:            gosnmp.MaxOids,
 			Community:          lcfg.Community,
-			//Logger:             gosnmp.NewLogger(glog.New(os.Stdout, "", 0)),
+			Logger:             snmpLog,
+		}
+		for _, w := range lcfg.securityWarnings(l.Params.Version == gosnmp.Version3) {
+			ib.Logger.Warn(w, log.KV("listener", name))
 		}
 		if l.Params.Version == gosnmp.Version3 {
-			l.Params.SecurityParameters = &gosnmp.UsmSecurityParameters{
+			sp := &gosnmp.UsmSecurityParameters{
 				UserName:                 lcfg.Username,
 				AuthenticationProtocol:   lcfg.getAuthProto(),
 				AuthenticationPassphrase: lcfg.Auth_Passphrase,
 				PrivacyProtocol:          lcfg.getPrivacyProto(),
 				PrivacyPassphrase:        lcfg.Privacy_Passphrase,
-				//Logger:                   gosnmp.NewLogger(glog.New(os.Stdout, "", 0)),
+				Logger:                   snmpLog,
 			}
+			// Derive the keys now rather than on the first trap.  gosnmp's
+			// TrapListener.Listen throws away its own parameter validation, so
+			// a combination it cannot key -- too short a hash for the cipher,
+			// an unusable passphrase -- otherwise binds the socket and then
+			// drops every trap.  The engine ID is not known until a trap
+			// arrives, so these keys are derived against an empty one; gosnmp
+			// clears and re-derives them when it learns the real engine ID.
+			if err := sp.InitSecurityKeys(); err != nil {
+				ib.Logger.FatalCode(0, "invalid SNMP v3 security parameters",
+					log.KV("listener", name), log.KVErr(err))
+			}
+			l.Params.SecurityParameters = sp
 			l.Params.MsgFlags = lcfg.getMsgFlags()
 			l.Params.SecurityModel = gosnmp.UserSecurityModel
 		}
@@ -132,6 +153,14 @@ func main() {
 			if s == nil || u == nil {
 				return
 			}
+			defer func() {
+				if r := recover(); r != nil {
+					ib.Logger.Error("recovered panic while handling trap",
+						log.KV("listener", name),
+						log.KV("client", u.IP.String()),
+						log.KV("panic", fmt.Sprintf("%v", r)))
+				}
+			}()
 			if l.Params.Version == gosnmp.Version3 && 0x3&s.MsgFlags != 0x3&l.Params.MsgFlags {
 				ib.Logger.Warn("dropping trap due to invalid msgflags",
 					log.KV("received-flags", 0x3&s.MsgFlags),
@@ -176,10 +205,19 @@ func main() {
 		l.OnNewTrap = cb
 
 		wg.Add(1)
-		go func(bind string) {
+		go func(name, bind string) {
 			defer wg.Done()
-			l.Listen(bind)
-		}(lcfg.Bind_String)
+			for {
+				if !safeListen(ib.Logger, l, name, bind) || exitCtx.Err() != nil {
+					return
+				}
+				// the listener recovered from a panic, drain the listening signal so the restart does not block
+				select {
+				case <-l.Listening():
+				default:
+				}
+			}
+		}(name, lcfg.Bind_String)
 	}
 
 	ib.Debug("Running\n")
@@ -204,4 +242,37 @@ func main() {
 	if err := igst.Close(); err != nil {
 		ib.Logger.Error("failed to close", log.KVErr(err))
 	}
+}
+
+// safeListen runs the trap listener and recovers from any panic raised while parsing a trap.
+// It returns true if the listener panicked and should be restarted.
+func safeListen(lg *log.Logger, l *gosnmp.TrapListener, name, bind string) (panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = true
+			lg.Error("recovered panic in trap listener, restarting",
+				log.KV("listener", name),
+				log.KV("panic", fmt.Sprintf("%v", r)))
+		}
+	}()
+	if err := l.Listen(bind); err != nil {
+		lg.Error("trap listener failed", log.KV("listener", name), log.KVErr(err))
+	}
+	return
+}
+
+// gosnmpLogger adapts the ingester logger to the interface gosnmp wants.
+// gosnmp logs once or more per packet, including for every trap that fails to
+// authenticate or decrypt, so everything lands at debug level.
+type gosnmpLogger struct {
+	lg       *log.Logger
+	listener string
+}
+
+func (g gosnmpLogger) Print(v ...any) {
+	g.lg.Debug(fmt.Sprint(v...), log.KV("listener", g.listener))
+}
+
+func (g gosnmpLogger) Printf(format string, v ...any) {
+	g.lg.Debug(fmt.Sprintf(format, v...), log.KV("listener", g.listener))
 }

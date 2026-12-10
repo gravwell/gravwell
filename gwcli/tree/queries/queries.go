@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -70,7 +71,7 @@ func past() action.Pair {
 		"display search history", "display past searches made by your user",
 		types.SearchHistoryEntry{},
 		func(fs *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.SearchHistoryEntry, error) {
-			resp, err := connection.Client.ListSearchHistory(params.QueryOptions)
+			resp, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListSearchHistory)
 			if err != nil {
 				// check for explicit no records error
 				if strings.Contains(err.Error(), "No record") {
@@ -79,16 +80,14 @@ func past() action.Pair {
 				}
 				return nil, err
 			}
-			return resp.Results, nil
+			return resp, nil
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "past",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.SearchHistory},
-					XPermissions: []types.Capability{types.SearchHistory},
-				},
+			Use: "past",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.SearchHistory},
+				XPermissions: []types.Capability{types.SearchHistory},
 			},
 			DefaultColumns: []string{
 				"CommonFields.ID",
@@ -105,18 +104,18 @@ func past() action.Pair {
 //
 // TODO install omit
 func fetchActiveSearchesForMSL(details bool) ([]multiselectlist.SelectableItem[string], error) {
-	lsd, err := connection.Client.ListSearches(types.QueryOptions{})
+	lsd, err := client.Collect(types.QueryOptions{}, connection.Client.ListSearches, -1)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]multiselectlist.SelectableItem[string], len(lsd.Results))
-	for i, s := range lsd.Results {
+	items := make([]multiselectlist.SelectableItem[string], len(lsd))
+	for i, s := range lsd {
+		// the search list does not carry the error text or item count; GetSearch has them
 		var secondLine strings.Builder
-		if s.Error != "" {
-			secondLine.WriteString("error: ")
-			secondLine.WriteString(stylesheet.Cur.ErrorText.Render(s.Error))
+		if s.State.Status == types.SearchStatusError {
+			secondLine.WriteString(stylesheet.Cur.ErrorText.Render(string(s.State.Status)))
 		} else {
-			fmt.Fprintf(&secondLine, "duration: %s | item count: %v", s.Duration, s.ItemCount)
+			fmt.Fprintf(&secondLine, "status: %s | duration: %s", s.State.Status, s.Duration)
 		}
 		items[i] = &listitem.Generic{
 			ID_:        s.ID,
@@ -135,12 +134,10 @@ func info() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "info",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.Search, types.AttachSearch},
-					XPermissions: []types.Capability{types.Search, types.AttachSearch},
-				},
+			Use: "info",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.Search, types.AttachSearch},
+				XPermissions: []types.Capability{types.Search, types.AttachSearch},
 			},
 			DefaultColumns: []string{"ID", "UID"},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
@@ -164,36 +161,27 @@ func info() action.Pair {
 
 func listAction() action.Pair {
 	return scaffoldlist.NewListAction("list active queries", "List all current queries.",
-		types.SearchInfo{},
-		func(addtlFlags *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.SearchInfo, error) {
+		types.SearchSummary{},
+		func(addtlFlags *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.SearchSummary, error) {
 			if params.QueryOptions.All {
-				resp, err := connection.Client.ListAllSearches(types.QueryOptions{})
-				return resp.Results, err
+				return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListAllSearches)
 			}
-			resp, err := connection.Client.ListSearches(types.QueryOptions{})
-			return resp.Results, err
+			return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListSearches)
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.Search, types.AttachSearch},
-					XPermissions: []types.Capability{types.Search, types.AttachSearch},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.Search, types.AttachSearch},
+				XPermissions: []types.Capability{types.Search, types.AttachSearch},
 			},
 			DefaultColumns: []string{
 				"CommonFields.ID",
 				"CommonFields.Owner.Username",
 				"UserQuery",
 				"State.Status",
-				"Webserver",
 				"AttachedClients",
 			},
-			QueryOptionsFlags: scaffold.QOOmit{
-				AllData:        false,
-				IncludeDeleted: true,
-				Limit:          true,
-			},
+			QueryOptionsFlags: scaffold.QOOmit{IncludeDeleted: true},
 		})
 }
 
@@ -220,12 +208,10 @@ func stop() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "stop",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.Search, types.AttachSearch},
-					XPermissions: []types.Capability{types.Search, types.AttachSearch},
-				},
+			Use: "stop",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.Search, types.AttachSearch},
+				XPermissions: []types.Capability{types.Search, types.AttachSearch},
 			},
 			NoItemsError: func(fs *pflag.FlagSet) string { return "There are no running queries (that you can access)" }},
 	)
@@ -247,13 +233,12 @@ func importAction() action.Pair {
 			return 0, "", connection.Client.ImportSearch(f, 0)
 
 		},
-		scaffoldcreate.Options{CommonOptions: scaffold.CommonOptions{
+		scaffoldcreate.Options{
 			Use: "import",
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.SaveSearch, types.Search, types.SetSearchGroup},
 				XPermissions: []types.Capability{types.SaveSearch, types.Search, types.SetSearchGroup},
-			},
-		}})
+			}})
 }
 
 func save() action.Pair {
@@ -271,14 +256,19 @@ func save() action.Pair {
 			notes, err := addtlFlags.GetString("notes")
 			clilog.GetFlag(err)
 
-			ssp := types.SaveSearchPatch{
-				Name:  name,
-				Notes: notes,
+			var ssp types.SaveSearchPatch
+			if name != "" {
+				ssp.Name = types.NewOptional(name)
 			}
+			if notes != "" {
+				ssp.Notes = types.NewOptional(notes)
+			}
+			// with no expire flag the saved search never expires
+			ssp.Expires.Null()
 			if expire, err := addtlFlags.GetTime("expire"); err != nil {
 				clilog.GetFlag(err)
 			} else if !expire.IsZero() {
-				ssp.Expires = expire
+				ssp.Expires.Set(expire)
 			}
 			results = make([]scaffold.Result, len(IDs))
 			for i, ID := range IDs {
@@ -291,19 +281,17 @@ func save() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "save",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.String(ft.Name.Name(), "", "name the newly saved search")
-					fs.String("notes", "", "attach extra information to the saved search")
-					fs.Time("expire", time.Time{}, []string{uniques.SearchTimeFormat}, "override the expiration time of the this search")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.Search, types.AttachSearch, types.SaveSearch},
-					XPermissions: []types.Capability{types.SaveSearch},
-				},
+			Use: "save",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.String(ft.Name.Name(), "", "name the newly saved search")
+				fs.String("notes", "", "attach extra information to the saved search")
+				fs.Time("expire", time.Time{}, []string{uniques.SearchTimeFormat}, "override the expiration time of the this search")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.Search, types.AttachSearch, types.SaveSearch},
+				XPermissions: []types.Capability{types.SaveSearch},
 			},
 		},
 	)
@@ -333,11 +321,9 @@ func background() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.Search, types.AttachSearch, types.BackgroundSearch},
-					XPermissions: []types.Capability{types.BackgroundSearch},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.Search, types.AttachSearch, types.BackgroundSearch},
+				XPermissions: []types.Capability{types.BackgroundSearch},
 			},
 		})
 }
@@ -356,11 +342,9 @@ func delete() action.Pair {
 		},
 		scaffolddelete.Options{
 			QueryOptionsFlags: scaffold.QOOmit{Everything: true},
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.Search, types.AttachSearch},
-					XPermissions: []types.Capability{types.Search},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.Search, types.AttachSearch},
+				XPermissions: []types.Capability{types.Search},
 			},
 		})
 }
@@ -410,21 +394,19 @@ func setAccess() action.Pair {
 
 			return results, nil
 		}, scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "set-access",
-				Aliases: []string{"set-groups", "set-group"},
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Int32Slice("reader-groups", nil, "Groups allowed to read the search. Omit to leave unchanged; pass an empty list to clear.")
-					fs.Int32Slice("writer-groups", nil, "Groups allowed to write the search. Omit to leave unchanged; pass an empty list to clear.")
-					fs.Bool("reader-global", false, "Whether the search is globally readable by any user. Omit to leave unchanged. Requires admin to set true.")
-					fs.Bool("writer-global", false, "Whether the search is globally writable by any user. Omit to leave unchanged. Requires admin to set true.")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.Search, types.AttachSearch, types.SetSearchGroup},
-					XPermissions: []types.Capability{types.SetSearchGroup},
-				},
+			Use:     "set-access",
+			Aliases: []string{"set-groups", "set-group"},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Int32Slice("reader-groups", nil, "Groups allowed to read the search. Omit to leave unchanged; pass an empty list to clear.")
+				fs.Int32Slice("writer-groups", nil, "Groups allowed to write the search. Omit to leave unchanged; pass an empty list to clear.")
+				fs.Bool("reader-global", false, "Whether the search is globally readable by any user. Omit to leave unchanged. Requires admin to set true.")
+				fs.Bool("writer-global", false, "Whether the search is globally writable by any user. Omit to leave unchanged. Requires admin to set true.")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.Search, types.AttachSearch, types.SetSearchGroup},
+				XPermissions: []types.Capability{types.SetSearchGroup},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				if readerGroupsSet = fs.Changed("reader-groups"); readerGroupsSet {

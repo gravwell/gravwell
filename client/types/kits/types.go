@@ -322,7 +322,7 @@ type PackedDashboard struct {
 	LiveUpdate  types.DashboardLiveUpdateSettings
 	Searches    map[string]types.DashboardSearchable
 	Tiles       map[string]types.DashboardTile
-	Timeframe   types.DashboardTimeframe
+	Timeframe   types.Timeframe
 	Labels      []string
 }
 
@@ -442,7 +442,7 @@ type PackedAlert struct {
 	SaveSearchEnabled  bool
 	Schemas            types.AlertSchemas
 	TargetTag          string
-	UserMetadata       map[string]interface{}
+	UserMetadata       map[string]any
 }
 
 // PackAlert converts an Alert into a PackedAlert for inclusion in a kit.

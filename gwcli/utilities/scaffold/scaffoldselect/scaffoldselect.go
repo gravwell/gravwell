@@ -25,6 +25,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
@@ -80,12 +81,7 @@ func NewSelectAction[ID_t scaffold.Id_t](short, long string,
 
 		// if no arguments were given, boot mother or fail out
 		if cmd.Flags().NArg() == 0 {
-			x, err := cmd.Flags().GetBool(ft.NoInteractive.Name())
-			if err != nil {
-				clilog.GetFlag(err)
-				x = true // better we assume no-interactive
-			}
-			if !x {
+			if state.Interactive() {
 				return mother.Spawn(cmd.Root(), cmd, args)
 			}
 			if options.Exactly1 {
@@ -273,13 +269,14 @@ func (m *selectModel[ID_t]) Update(msg tea.Msg) tea.Cmd {
 	if !m.msl.Done() {
 		return cmd
 	}
-	m.done = true
 
 	itms := m.msl.GetSelectedItems()
 	if len(itms) == 0 {
+		// stay alive so the user can see the message and correct their selection
 		m.msl.Undone()
 		return m.msl.NewStatusMessage("select at least 1 " + m.singular)
 	}
+	m.done = true
 	IDs := make([]ID_t, len(itms))
 	// collect IDs
 	for i, itm := range itms {

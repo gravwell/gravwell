@@ -91,7 +91,7 @@ type resourceFields struct {
 func resourceOf(a *types.Agent) resourceFields {
 	return resourceFields{
 		ID:       a.ID,
-		ParentID: a.ParentID,
+		ParentID: a.ParentID.Value(),
 		OwnerID:  a.OwnerID,
 		Readers:  a.Readers,
 		Writers:  a.Writers,
@@ -102,10 +102,13 @@ func resourceOf(a *types.Agent) resourceFields {
 
 // applyTo copies the resource fields onto an agent.
 func (r resourceFields) applyTo(a *types.Agent) {
-	a.ID, a.ParentID, a.OwnerID = r.ID, r.ParentID, r.OwnerID
+	a.ID, a.OwnerID = r.ID, r.OwnerID
 	a.Readers, a.Writers, a.Labels = r.Readers, r.Writers, r.Labels
 	if r.KitID != "" {
 		a.KitID = types.NewNullable(r.KitID)
+	}
+	if r.ParentID != "" {
+		a.ParentID = types.NewNullable(r.ParentID)
 	}
 }
 
@@ -344,7 +347,7 @@ func ReadTree(dir string, requireState bool) (*types.Agent, error) {
 		return nil, fmt.Errorf("%q: %w", filepath.Join(dir, MetadataFile), ErrMissingName)
 	}
 
-	agent := types.Agent{CommonFields: types.CommonFields{Name: meta.Name, Description: meta.Description}}
+	agent := types.Agent{Name: meta.Name, Description: meta.Description}
 	meta.resourceFields.applyTo(&agent)
 
 	var err error
@@ -500,8 +503,18 @@ func CheckNode(node *types.NodeSpec, path string) error {
 	}
 	switch node.Type {
 	case types.NodeSingle:
+		// What a single calls on demand is named in AllowedSubagents and is
+		// not part of this graph, so it still has no children.
 		if len(node.Children) != 0 {
 			return fmt.Errorf("%s: a single node cannot have children", path)
+		}
+	case types.NodeTool:
+		// A tool node makes one deterministic call and has nothing under it.
+		if len(node.Children) != 0 {
+			return fmt.Errorf("%s: a tool node cannot have children", path)
+		}
+		if node.Tool == "" {
+			return fmt.Errorf("%s: a tool node needs a Tool to call", path)
 		}
 	case types.NodeSerial, types.NodeParallel, types.NodeRouter:
 		if len(node.Children) == 0 {

@@ -202,7 +202,7 @@ func (c *Client) GetResourceEx(name string, opts DownloadResourceOptions) ([]byt
 		return nil, err
 	}
 
-	rc, err := c.getDownload(resourcesIdContentUrl(meta.ID), opts.params()...)
+	rc, err := c.requestReader(http.MethodGet, resourcesIdContentUrl(meta.ID), nil, opts.params()...)
 	if err != nil {
 		return nil, err
 	}
@@ -216,11 +216,15 @@ func (c *Client) LookupResource(name string) (types.Resource, error) {
 	return c.get[types.Resource](lookupResourcesNameUrl(name))
 }
 
+// cloneRequest is the body of a clone request. Name is left out when empty so
+// the server picks the default name.
+type cloneRequest struct {
+	Name string `json:",omitempty"`
+}
+
 // CloneResource creates a copy of an existing resource (specified by ID) with the
-// Name field set to the newName parameter.
+// Name field set to the newName parameter. An empty newName has the server
+// name the copy "Copy of <original name>".
 func (c *Client) CloneResource(id string, newName string) (types.Resource, error) {
-	spec := struct{ Name string }{
-		Name: newName,
-	}
-	return c.post[struct{ Name string }, types.Resource](resourcesIdCloneUrl(id), &spec)
+	return c.post[cloneRequest, types.Resource](resourcesIdCloneUrl(id), &cloneRequest{Name: newName})
 }

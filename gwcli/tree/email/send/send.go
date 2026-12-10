@@ -14,9 +14,9 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/mother"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
-	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/hotkeys"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/treeutils"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/validate"
@@ -42,12 +42,7 @@ func NewPair() action.Pair {
 				return err
 			}
 			if from == "" || len(to) == 0 || body == "" {
-				x, err := c.Flags().GetBool(ft.NoInteractive.Name())
-				if err != nil {
-					clilog.GetFlag(err)
-					x = true
-				}
-				if x {
+				if !state.Interactive() {
 					return errors.New("--from, --to, and --body are required")
 				}
 				return mother.Spawn(c.Root(), c, s)
@@ -60,11 +55,9 @@ func NewPair() action.Pair {
 			return nil
 		},
 		treeutils.GenerateActionOptions{
-			NodeOptions: treeutils.NodeOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.SOAREmail},
-					XPermissions: []types.Capability{types.SOAREmail},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.Email},
+				XPermissions: []types.Capability{types.Email},
 			},
 		})
 	cmd.Flags().AddFlagSet(flags())

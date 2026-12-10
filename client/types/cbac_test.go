@@ -201,20 +201,20 @@ func TestAddRemove(t *testing.T) {
 	//check a few when in default deny
 	if cs.Has(Search) {
 		t.Fatal("Search set on clean")
-	} else if cs.Has(SOAREmail) {
-		t.Fatal("SOAREmail set on clean")
+	} else if cs.Has(Email) {
+		t.Fatal("Email set on clean")
 	} else if cs.Has(DashboardRead) {
 		t.Fatal("DashboardRead on clean")
 	}
 
 	//set a few grants and recheck
 	cs.Set(Search)
-	cs.Set(SOAREmail)
+	cs.Set(Email)
 	cs.Set(DashboardRead)
 	if !cs.Has(Search) {
 		t.Fatal("Search not set on default allow")
-	} else if !cs.Has(SOAREmail) {
-		t.Fatal("SOAREmail not set on default allow")
+	} else if !cs.Has(Email) {
+		t.Fatal("Email not set on default allow")
 	} else if !cs.Has(DashboardRead) {
 		t.Fatal("DashboardRead not set on default allow")
 	}
@@ -275,9 +275,9 @@ func TestOverlapWithUserExplicit(t *testing.T) {
 		t.Fatal("User has Search capability after group set")
 	}
 
-	//check that the SOAREmail grant isn't there, as a sanity check
-	if ud.HasCapability(SOAREmail) {
-		t.Fatal("User has SOAREmail after setting search")
+	//check that the Email grant isn't there, as a sanity check
+	if ud.HasCapability(Email) {
+		t.Fatal("User has Email after setting search")
 	}
 
 	//remove Search grant
@@ -473,4 +473,51 @@ func testGetAllCaps() (cs CapabilitySet) {
 		cs.Set(c)
 	}
 	return
+}
+
+// TestCapabilityLegacyNames checks that renamed capabilities still parse from
+// their legacy names, and that the current name is the one we emit.
+func TestCapabilityLegacyNames(t *testing.T) {
+	tests := []struct {
+		legacy  string
+		current string
+		want    Capability
+	}{
+		{`PivotRead`, `ActionableRead`, ActionableRead},
+		{`PivotWrite`, `ActionableWrite`, ActionableWrite},
+		{`LibraryRead`, `SavedQueryRead`, SavedQueryRead},
+		{`LibraryWrite`, `SavedQueryWrite`, SavedQueryWrite},
+		{`SOAREmail`, `Email`, Email},
+		{`SOARLibs`, `AnkoLibs`, AnkoLibs},
+	}
+	for _, tt := range tests {
+		for _, name := range []string{tt.legacy, tt.current} {
+			var c Capability
+			if err := c.Parse(name); err != nil {
+				t.Fatalf("Parse(%q): %v", name, err)
+			}
+			if c != tt.want {
+				t.Fatalf("Parse(%q) = %d, want %d", name, c, tt.want)
+			}
+			if got := c.Name(); got != tt.current {
+				t.Fatalf("Parse(%q).Name() = %q, want %q", name, got, tt.current)
+			}
+		}
+	}
+
+	// grants that use the legacy names resolve to the same set
+	legacy, err := CapabilityState{Grants: []string{`LibraryRead`, `LibraryWrite`}}.CapabilitySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := (&CBACRules{Capabilities: legacy}).CapabilityState()
+	if !checkVals(st.Grants, []string{`SavedQueryRead`, `SavedQueryWrite`}) {
+		t.Fatalf("legacy grants exported as %v", st.Grants)
+	}
+
+	for _, c := range []Capability{SavedQueryRead, SavedQueryWrite} {
+		if cat := c.Category(); cat != SavedQueriesCat {
+			t.Fatalf("%s category = %q, want %q", c.Name(), cat, SavedQueriesCat)
+		}
+	}
 }

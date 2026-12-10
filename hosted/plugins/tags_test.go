@@ -19,6 +19,7 @@ import (
 	"github.com/gravwell/gravwell/v4/hosted/plugins/jamf"
 	"github.com/gravwell/gravwell/v4/hosted/plugins/mimecast"
 	"github.com/gravwell/gravwell/v4/hosted/plugins/msgraph"
+	"github.com/gravwell/gravwell/v4/hosted/plugins/okta"
 	"github.com/gravwell/gravwell/v4/hosted/plugins/sqs"
 	"github.com/gravwell/gravwell/v4/hosted/plugins/tester"
 	"github.com/gravwell/gravwell/v4/hosted/plugins/wiz"
@@ -66,23 +67,23 @@ func tagCases() []tagCase {
 	return []tagCase{
 		{`Tester`, func(tag string) verifier {
 			return &tester.Config{
-				BaseConfig:      hosted.BaseConfig{Ingester_UUID: uuidStr},
-				SingleTagConfig: hosted.SingleTagConfig{Tag_Name: tag},
+				Ingester_UUID: uuidStr,
+				Tag_Name:      tag,
 			}
 		}},
 		{`Jamf`, func(tag string) verifier {
 			return &jamf.Config{
-				BaseConfig:     hosted.BaseConfig{Ingester_UUID: uuidStr},
-				MultiTagConfig: hosted.MultiTagConfig{Tag_Name: tag},
-				Host:           `https://example.jamfcloud.com`,
-				Client_Id:      `id`,
-				Client_Secret:  `secret`,
+				Ingester_UUID: uuidStr,
+				Tag_Name:      tag,
+				Host:          `https://example.jamfcloud.com`,
+				Client_Id:     `id`,
+				Client_Secret: `secret`,
 			}
 		}},
 		{`SQS`, func(tag string) verifier {
 			return &sqs.Config{
-				BaseConfig:       hosted.BaseConfig{Ingester_UUID: uuidStr},
-				SingleTagConfig:  hosted.SingleTagConfig{Tag_Name: tag},
+				Ingester_UUID:    uuidStr,
+				Tag_Name:         tag,
 				Queue_URL:        `https://sqs.us-east-1.amazonaws.com/1/q`,
 				Region:           `us-east-1`,
 				Credentials_Type: `static`,
@@ -92,16 +93,16 @@ func tagCases() []tagCase {
 		}},
 		{`Mimecast`, func(tag string) verifier {
 			return &mimecast.Config{
-				BaseConfig:     hosted.BaseConfig{Ingester_UUID: uuidStr},
-				MultiTagConfig: hosted.MultiTagConfig{Tag_Name: tag},
-				Client_Id:      `id`,
-				Client_Secret:  `secret`,
-				Api:            []mimecast.Api{mimecast.AuditApi},
+				Ingester_UUID: uuidStr,
+				Tag_Name:      tag,
+				Client_Id:     `id`,
+				Client_Secret: `secret`,
+				Api:           []mimecast.Api{mimecast.AuditApi},
 			}
 		}},
 		{`MSGraph`, func(tag string) verifier {
 			return &msgraph.Config{
-				BaseConfig:    hosted.BaseConfig{Ingester_UUID: uuidStr},
+				Ingester_UUID: uuidStr,
 				Tenant_ID:     `tenant`,
 				Client_ID:     `id`,
 				Client_Secret: `secret`,
@@ -111,7 +112,7 @@ func tagCases() []tagCase {
 		}},
 		{`Wiz`, func(tag string) verifier {
 			return &wiz.Config{
-				BaseConfig:    hosted.BaseConfig{Ingester_UUID: uuidStr},
+				Ingester_UUID: uuidStr,
 				Client_Id:     `id`,
 				Client_Secret: `secret`,
 				Endpoint:      `https://api.us1.app.wiz.io/graphql`,
@@ -156,22 +157,22 @@ func TestPluginsRejectBadTags(t *testing.T) {
 func TestTagPrefixIsCheckedAsAResolvedTag(t *testing.T) {
 	const uuidStr = `4f1c35f6-6af6-4103-8fdc-df2c63026f0d`
 	c := &mimecast.Config{
-		BaseConfig:     hosted.BaseConfig{Ingester_UUID: uuidStr},
-		MultiTagConfig: hosted.MultiTagConfig{Tag_Prefix: `bad prefix`},
-		Client_Id:      `id`,
-		Client_Secret:  `secret`,
-		Api:            []mimecast.Api{mimecast.AuditApi},
+		Ingester_UUID: uuidStr,
+		Tag_Prefix:    `bad prefix`,
+		Client_Id:     `id`,
+		Client_Secret: `secret`,
+		Api:           []mimecast.Api{mimecast.AuditApi},
 	}
 	if err := c.Verify(); err == nil {
 		t.Error(`a Tag-Prefix that resolves to an illegal tag was accepted`)
 	}
 	// and a good prefix still resolves to something legal
 	c = &mimecast.Config{
-		BaseConfig:     hosted.BaseConfig{Ingester_UUID: uuidStr},
-		MultiTagConfig: hosted.MultiTagConfig{Tag_Prefix: `mc`},
-		Client_Id:      `id`,
-		Client_Secret:  `secret`,
-		Api:            []mimecast.Api{mimecast.AuditApi},
+		Ingester_UUID: uuidStr,
+		Tag_Prefix:    `mc`,
+		Client_Id:     `id`,
+		Client_Secret: `secret`,
+		Api:           []mimecast.Api{mimecast.AuditApi},
 	}
 	if err := c.Verify(); err != nil {
 		t.Errorf("a valid Tag-Prefix was rejected: %v", err)
@@ -209,8 +210,7 @@ func hasTagField(rt reflect.Type, depth int) bool {
 	if depth > 4 || rt == nil || rt.Kind() != reflect.Struct {
 		return false
 	}
-	for i := range rt.NumField() {
-		f := rt.Field(i)
+	for f := range rt.Fields() {
 		if f.Anonymous && f.Type.Kind() == reflect.Struct {
 			if hasTagField(f.Type, depth+1) {
 				return true
@@ -350,6 +350,48 @@ func TestSQSCredentialsAreConditionallyRequired(t *testing.T) {
 	} {
 		if got := set(tc.mode).RequiredNow(akid); got != tc.want {
 			t.Errorf("Credentials-Type=%v: AKID required = %v, want %v", tc.mode, got, tc.want)
+		}
+	}
+}
+
+// TestOktaTokenIsConditionallyRequired pins that Token is needed only when the config does not
+// authenticate as an OAuth service app, marked always required it would block Client-ID configs.
+func TestOktaTokenIsConditionallyRequired(t *testing.T) {
+	rd, err := dynamic.MapRunnerDefinition(`Okta`, `probe`, okta.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, ok := findVarByName(rd, `Token`)
+	if !ok {
+		t.Fatal(`no Token variable`)
+	}
+	if tok.Required {
+		t.Error(`Token is marked always required, which blocks OAuth service app configs`)
+	}
+	if tok.RequiredWhen == nil || tok.RequiredWhen.Field != `Client-ID` {
+		t.Fatalf("Token carries condition %+v, want one on Client-ID", tok.RequiredWhen)
+	}
+
+	set := func(id any) dynamic.RunnerDefinition {
+		out := rd
+		out.Variables = append([]dynamic.Variable(nil), rd.Variables...)
+		for i := range out.Variables {
+			if out.Variables[i].Name == `Client-ID` {
+				out.Variables[i].Value = id
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		id   any
+		want bool
+	}{
+		{nil, true},
+		{``, true},
+		{`0oa1b2c3d4`, false},
+	} {
+		if got := set(tc.id).RequiredNow(tok); got != tc.want {
+			t.Errorf("Client-ID=%v: Token required = %v, want %v", tc.id, got, tc.want)
 		}
 	}
 }

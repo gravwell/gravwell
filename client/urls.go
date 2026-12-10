@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"github.com/gravwell/gravwell/v4/client/queryparams"
 )
 
 const (
@@ -28,8 +30,7 @@ const (
 	LOGIN_MFA_URL                         = `/api/login/mfa`
 	MFA_TOTP_SETUP_URL                    = `/api/mfa/totp/setup`
 	MFA_TOTP_CLEAR_URL                    = `/api/mfa/totp/clear`
-	MFA_RECOVERY_CODES_GENERATE_URL       = "/api/mfa/recovery-codes/generate"
-	LOGIN_TEMPORARY_TOKEN_URL             = `/api/login/temporary-token`
+	MFA_RECOVERY_CODES_GENERATE_URL       = "/api/mfa/recovery-codes"
 	LOGIN_REFRESH_TOKEN_URL               = `/api/login/refresh-token`
 	SELF_URL                              = `/api/self`
 	STATS_SYSTEM_DESCRIPTION_URL          = `/api/stats/system-description`
@@ -47,16 +48,14 @@ const (
 	USERS_URL                             = `/api/users`
 	LIST_USERS_URL                        = `/api/list/users`
 	USERS_ID_URL                          = `/api/users/%d`
-	USERS_ID_LOCK_URL                     = `/api/users/%d/lock`
 	USERS_ID_LOCKED_URL                   = `/api/users/%d/locked`
 	USERS_ID_PREFERENCES_URL              = `/api/users/%d/preferences`
-	USERS_ID_ADMIN_URL                    = `/api/users/%d/admin`
 	USERS_ID_SU_URL                       = `/api/users/%d/su`
 	USERS_ID_SESSIONS_URL                 = `/api/users/%d/sessions`
 	USERS_ID_PASSWORD_URL                 = `/api/users/%d/password`
 	USERS_ID_GROUPS_URL                   = `/api/users/%d/groups`
 	USERS_ID_GROUPS_GROUP_ID_URL          = `/api/users/%d/groups/%d`
-	USERS_ID_MFA_CLEAR_URL                = `/api/users/%d/mfa/clear`
+	USERS_ID_MFA_CLEAR_URL                = `/api/users/%d/mfa`
 	WS_STATS_URL                          = `/api/ws/stats`
 	WS_SEARCH_URL                         = `/api/ws/search`
 	WS_ATTACH_ID_URL                      = `/api/ws/attach/%s`
@@ -69,17 +68,17 @@ const (
 	LIST_SEARCHES_URL                     = `/api/list/searches`
 	SEARCHES_ID_URL                       = `/api/searches/%s`
 	SEARCHES_ID_ACCESS_URL                = `/api/searches/%s/access`
-	SEARCHES_ID_ATTACH_URL                = `/api/searches/%s/attach`
+	SEARCHES_ID_SESSIONS_URL              = `/api/searches/%s/sessions`
+	SEARCHES_ID_SESSIONS_ID_URL           = `/api/searches/%s/sessions/%s`
 	SEARCHES_ID_EXTRACTOR_SUGGESTIONS_URL = `/api/searches/%s/extractor-suggestions`
 	SEARCHES_ID_BACKGROUND_URL            = `/api/searches/%s/background`
 	SEARCHES_ID_SAVE_URL                  = `/api/searches/%s/save`
 	SEARCHES_ID_STOP_URL                  = `/api/searches/%s/stop`
 	SEARCHES_ID_DOWNLOADS_URL             = `/api/searches/%s/downloads`
-	SEARCHES_ID_PING_URL                  = `/api/searches/%s/ping`
-	SEARCHES_ID_DETACH_URL                = `/api/searches/%s/detach`
 	SEARCHES_ID_MODULES_URL               = `/api/searches/%s/modules`
 	SEARCHES_ID_STATS_URL                 = `/api/searches/%s/stats`
 	SEARCHES_ID_STATS_METADATA_URL        = `/api/searches/%s/stats/metadata`
+	REFRESH_SEARCH_SESSIONS_URL           = `/api/refresh/search-sessions`
 	SEARCHES_ID_EXPLORE_URL               = `/api/searches/%s/explore/%s`
 	SEARCHES_ID_RENDERER_URL              = `/api/searches/%s/renderer/%s`
 	IMPORT_PERSISTENT_SEARCH_URL          = `/api/import/persistent-search`
@@ -93,16 +92,15 @@ const (
 	LOGGING_URL                           = `/api/logging`
 	TEST_URL                              = `/api/test`
 	TEST_AUTHENTICATION_URL               = `/api/test/authentication`
-	DASHBOARDS_ID_URL                     = `/api/dashboards/%v`
+	DASHBOARDS_ID_URL                     = `/api/dashboards/%s`
+	DASHBOARDS_ID_LAUNCH_URL              = `/api/dashboards/%s/launch`
 	DASHBOARDS_URL                        = `/api/dashboards`
 	LIST_DASHBOARDS_URL                   = `/api/list/dashboards`
 	MACROS_URL                            = `/api/macros`
 	LIST_MACROS_URL                       = `/api/list/macros`
 	MACROS_ID_URL                         = `/api/macros/%s`
 	LICENSE_URL                           = `/api/license`
-	LICENSE_SKU_URL                       = `/api/license/sku`
-	LICENSE_SERIAL_URL                    = `/api/license/serial`
-	LICENSE_UPDATE_URL                    = `/api/license/update`
+	LICENSE_MANAGEMENT_LINK_URL           = `/api/license/management-link`
 	RESOURCES_URL                         = "/api/resources"
 	LIST_RESOURCES_URL                    = "/api/list/resources"
 	RESOURCES_ID_URL                      = "/api/resources/%s"
@@ -144,6 +142,7 @@ const (
 	KITS_ID_URL                           = `/api/kits/%s`
 	KIT_BUILDS_URL                        = `/api/kit-builds`
 	KIT_BUILDS_ID_URL                     = `/api/kit-builds/%s`
+	KIT_INSTALLS_URL                      = `/api/kit-installs`
 	LIST_KIT_INSTALLS_URL                 = `/api/list/kit-installs`
 	KIT_INSTALLS_ID_URL                   = `/api/kit-installs/%v`
 	LIST_REMOTE_KITS_URL                  = `/api/list/remote-kits`
@@ -155,7 +154,7 @@ const (
 	AUTO_EXTRACTORS_UPLOAD_URL            = `/api/auto-extractors/upload`
 	VALIDATE_AUTO_EXTRACTOR_URL           = `/api/validate/auto-extractor`
 	AUTO_EXTRACTORS_ID_URL                = `/api/auto-extractors/%s`
-	TAGS_TAG_AUTO_EXTRACTOR_URL           = `/api/tags/%s/auto-extractor`
+	RESOLVE_AUTO_EXTRACTOR_URL            = `/api/resolve/auto-extractor`
 	INFO_EXTRACTOR_ENGINES_URL            = `/api/info/extractor-engines`
 	TEMPLATES_URL                         = "/api/templates"
 	LIST_TEMPLATES_URL                    = "/api/list/templates"
@@ -163,15 +162,17 @@ const (
 	TEMPLATES_ID_DETAILS_URL              = "/api/templates/%s/details"
 	ACTIONABLES_URL                       = "/api/actionables"
 	LIST_ACTIONABLES_URL                  = "/api/list/actionables"
+	LIST_ACTIONABLE_TRIGGERS_URL          = "/api/list/actionable-triggers"
 	ACTIONABLES_ID_URL                    = "/api/actionables/%s"
 	FILES_URL                             = "/api/files"
 	LIST_FILES_URL                        = "/api/list/files"
 	FILES_ID_URL                          = "/api/files/%s"
 	FILES_ID_CONTENT_URL                  = "/api/files/%s/content"
+	FILES_ID_CLONE_URL                    = "/api/files/%s/clone"
 	SAVED_QUERIES_URL                     = "/api/saved-queries"
 	SAVED_QUERIES_ID_URL                  = "/api/saved-queries/%s"
 	LIST_SAVED_QUERIES_URL                = "/api/list/saved-queries"
-	LIBS_URL                              = `/api/libs`
+	LIBS_RESOLVE_URL                      = `/api/resolve/libs`
 	INFO_CAPABILITIES_URL                 = `/api/info/capabilities`
 	INFO_CAPABILITY_TEMPLATES_URL         = `/api/info/capability-templates`
 	SELF_CAPABILITIES_URL                 = `/api/self/capabilities`
@@ -203,6 +204,8 @@ const (
 	SECRETS_ID_VALUE_URL                  = `/api/secrets/%s/value`
 	SECRETS_ID_FULL_URL                   = `/api/secrets/%s/full`
 	INFO_SETTINGS_URL                     = `/api/info/settings`
+	INFO_TIME_ZONES_URL                   = `/api/info/time-zones`
+	RESOLVE_TIME_RANGE_URL                = `/api/resolve/time-range`
 	INGESTERS_TRACKING_URL                = `/api/ingesters/tracking`
 	INGESTERS_CONTROL_URL                 = `/api/ingesters/control`
 	ALERTS_URL                            = `/api/alerts`
@@ -210,7 +213,6 @@ const (
 	ALERTS_ID_URL                         = `/api/alerts/%s`
 	ALERTS_ID_SAMPLE_URL                  = `/api/alerts/%s/sample`
 	VALIDATE_ALERT_DISPATCHER_URL         = `/api/validate/alert-dispatcher`
-	VALIDATE_ALERT_CONSUMER_URL           = `/api/validate/alert-consumer`
 	USER_PREFERENCES_URL                  = `/api/user-preferences`
 	LIST_USER_PREFERENCES_URL             = `/api/list/user-preferences`
 	USER_PREFERENCES_ID_URL               = `/api/user-preferences/%s`
@@ -221,22 +223,11 @@ const (
 	TABLES_ID_ROWS_URL                    = `/api/tables/%s/rows`
 	TABLES_ID_ROWS_KEY_URL                = `/api/tables/%s/rows/%s`
 	LIST_TABLE_ROWS_URL                   = `/api/list/table-rows`
+	LIST_LABELS_URL                       = `/api/list/labels`
 	// Special APIs for installing licenses
 	LICENSE_INIT_UPLOAD = `/license`
 	LICENSE_INIT_STATUS = `/license/status`
 )
-
-func usersIdLockUrl(id int32) string {
-	return fmt.Sprintf(USERS_ID_LOCK_URL, id)
-}
-
-func usersIdLockedUrl(id int32) string {
-	return fmt.Sprintf(USERS_ID_LOCKED_URL, id)
-}
-
-func usersIdAdminUrl(id int32) string {
-	return fmt.Sprintf(USERS_ID_ADMIN_URL, id)
-}
 
 func usersIdSuUrl(id int32) string {
 	return fmt.Sprintf(USERS_ID_SU_URL, id)
@@ -280,6 +271,10 @@ func groupsIdMembersUrl(gid int32) string {
 
 func dashboardsIdUrl(id string) string {
 	return fmt.Sprintf(DASHBOARDS_ID_URL, id)
+}
+
+func dashboardsIdLaunchUrl(id string) string {
+	return fmt.Sprintf(DASHBOARDS_ID_LAUNCH_URL, id)
 }
 
 func usersUrl() string {
@@ -332,18 +327,6 @@ func notificationsUrl() string {
 
 func licenseUrl() string {
 	return LICENSE_URL
-}
-
-func licenseSkuUrl() string {
-	return LICENSE_SKU_URL
-}
-
-func licenseSerialUrl() string {
-	return LICENSE_SERIAL_URL
-}
-
-func licenseUpdateUrl() string {
-	return LICENSE_UPDATE_URL
 }
 
 func resourcesUrl() string {
@@ -489,9 +472,9 @@ func kitsUrl() string {
 	return KITS_URL
 }
 
-func listRemoteKitsUrl(all bool) string {
-	if all {
-		return LIST_REMOTE_KITS_URL + "?all=true"
+func listRemoteKitsUrl(allVersions bool) string {
+	if allVersions {
+		return LIST_REMOTE_KITS_URL + "?" + queryparams.AllVersions + "=true"
 	}
 	return LIST_REMOTE_KITS_URL
 }
@@ -506,6 +489,10 @@ func kitBuildsUrl() string {
 
 func kitBuildsIdUrl(id string) string {
 	return fmt.Sprintf(KIT_BUILDS_ID_URL, id)
+}
+
+func kitInstallsUrl() string {
+	return KIT_INSTALLS_URL
 }
 
 func listKitInstallsUrl() string {
@@ -540,8 +527,8 @@ func autoExtractorsIdUrl(id string) string {
 	return fmt.Sprintf(AUTO_EXTRACTORS_ID_URL, id)
 }
 
-func tagsTagAutoExtractorUrl(tag string) string {
-	return fmt.Sprintf(TAGS_TAG_AUTO_EXTRACTOR_URL, tag)
+func resolveAutoExtractorUrl() string {
+	return RESOLVE_AUTO_EXTRACTOR_URL
 }
 
 func infoExtractorEnginesUrl() string {
@@ -601,6 +588,10 @@ func filesIdContentUrl(id string) string {
 	return fmt.Sprintf(FILES_ID_CONTENT_URL, id)
 }
 
+func filesIdCloneUrl(id string) string {
+	return fmt.Sprintf(FILES_ID_CLONE_URL, id)
+}
+
 func savedQueriesUrl() string {
 	return SAVED_QUERIES_URL
 }
@@ -653,12 +644,8 @@ func searchesUrl() string {
 	return SEARCHES_URL
 }
 
-func searchesIdPingUrl(id string) string {
-	return fmt.Sprintf(SEARCHES_ID_PING_URL, id)
-}
-
-func searchesIdDetachUrl(id string) string {
-	return fmt.Sprintf(SEARCHES_ID_DETACH_URL, id)
+func searchesIdSessionsIdUrl(id, sessionId string) string {
+	return fmt.Sprintf(SEARCHES_ID_SESSIONS_ID_URL, id, sessionId)
 }
 
 func searchesIdStatsMetadataUrl(id string) string {
@@ -685,8 +672,8 @@ func validateQueryUrl() string {
 	return VALIDATE_QUERY_URL
 }
 
-func searchesIdAttachUrl(id string) string {
-	return fmt.Sprintf(SEARCHES_ID_ATTACH_URL, id)
+func searchesIdSessionsUrl(id string) string {
+	return fmt.Sprintf(SEARCHES_ID_SESSIONS_URL, id)
 }
 
 func alertsUrl() string {
@@ -703,10 +690,6 @@ func alertsIdSampleUrl(id string) string {
 
 func validateAlertDispatcherUrl() string {
 	return VALIDATE_ALERT_DISPATCHER_URL
-}
-
-func validateAlertConsumerUrl() string {
-	return VALIDATE_ALERT_CONSUMER_URL
 }
 
 func mfaTotpSetupUrl() string {
@@ -739,4 +722,12 @@ func mfaRecoveryCodesGenerateUrl() string {
 
 func userPreferencesIdUrl(id string) string {
 	return fmt.Sprintf(USER_PREFERENCES_ID_URL, id)
+}
+
+func infoTimeZonesUrl() string {
+	return INFO_TIME_ZONES_URL
+}
+
+func resolveTimeRangeUrl() string {
+	return RESOLVE_TIME_RANGE_URL
 }

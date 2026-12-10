@@ -25,6 +25,7 @@ import (
 	"github.com/gravwell/gravwell/v4/ingest/processors"
 	"github.com/gravwell/gravwell/v4/ingesters/llm_ingester/protocol"
 	"github.com/gravwell/gravwell/v4/ingesters/llm_ingester/protocol/anthropic"
+	"github.com/gravwell/gravwell/v4/ingesters/utils/clientip"
 )
 
 const (
@@ -34,6 +35,9 @@ const (
 	logModeDeltas           = "delta"
 	logModeUserOnly         = "user"
 	logModeFullConversation = "full"
+
+	envTrustedProxy       = `GRAVWELL_LLM_TRUSTED_PROXY`
+	envIgnoreUntrustedXFF = `GRAVWELL_LLM_IGNORE_UNTRUSTED_FORWARDED_FOR`
 )
 
 type gbl struct {
@@ -49,6 +53,16 @@ type gbl struct {
 	// request; smaller values are cheaper. Unset or non-positive uses
 	// defaultMatchWindow.
 	Session_Match_Window int
+	// Trusted_Proxy is an address or CIDR block allowed to set
+	// X-Forwarded-For, repeated for each one. The resolved client is the entry
+	// SRC and partitions sessions.
+	Trusted_Proxy []string
+	// Ignore_Untrusted_Forwarded_For, true by default, makes the client the TCP
+	// peer when Trusted_Proxy is empty. Setting it to false restores the legacy
+	// behavior of trusting X-Forwarded-For from any peer, which lets any client
+	// choose its own address. GetConfig seeds it from the environment, and the
+	// config file overrides that.
+	Ignore_Untrusted_Forwarded_For bool
 }
 
 type cfgReadType struct {
@@ -98,11 +112,11 @@ type listener struct {
 	// Client_Authorization, when set, is the bare token inbound clients must
 	// present in the auth header (see Auth_Style); mismatches get a 401. Empty
 	// requires no client authentication.
-	Client_Authorization string
+	Client_Authorization string `json:"-"`
 	// Upstream_Authorization, when set, is the bare token injected as the
 	// upstream auth header (see Auth_Style), replacing whatever the client sent.
 	// Empty passes the client's own auth header through unchanged.
-	Upstream_Authorization string
+	Upstream_Authorization string `json:"-"`
 	// Session_ID_Header names a request header carrying the client's own
 	// conversation identifier. When set and present on a request, that value
 	// identifies the session instead of the derived prefix match; unset uses
@@ -158,11 +172,20 @@ type cfgType struct {
 	Attach       attach.AttachConfig
 	Listener     map[string]*listener
 	Preprocessor processors.ProcessorConfig
+
+	resolver clientip.Resolver // built from Trusted_Proxy and Ignore_Untrusted_Forwarded_For by Verify
 }
 
 func GetConfig(path, overlayPath string) (*cfgType, error) {
 	var cr cfgReadType
-	if err := config.LoadConfigFile(&cr, path); err != nil {
+	// seed the default and the environment variable before reading the config,
+	// so that a value in the config file or an overlay takes precedence
+	ignore, err := clientip.LoadIgnoreUntrusted(envIgnoreUntrustedXFF)
+	if err != nil {
+		return nil, err
+	}
+	cr.Global.Ignore_Untrusted_Forwarded_For = ignore
+	if err = config.LoadConfigFile(&cr, path); err != nil {
 		return nil, err
 	} else if err = config.LoadConfigOverlays(&cr, overlayPath); err != nil {
 		return nil, err
@@ -186,6 +209,13 @@ func (c *cfgType) Verify() error {
 	if err := c.Attach.Verify(); err != nil {
 		return err
 	}
+
+	cr, err := clientip.LoadResolver(&c.Trusted_Proxy, c.Ignore_Untrusted_Forwarded_For, envTrustedProxy)
+	if err != nil {
+		return err
+	}
+	c.resolver = cr
+
 	if len(c.Listener) == 0 {
 		return errors.New("no listeners defined")
 	}

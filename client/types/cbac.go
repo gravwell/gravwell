@@ -43,8 +43,10 @@ const (
 	ActionableWrite    Capability = 17
 	MacroRead          Capability = 18
 	MacroWrite         Capability = 19
-	LibraryRead        Capability = 20
-	LibraryWrite       Capability = 21
+	LibraryRead        Capability = 20 // Legacy name
+	SavedQueryRead     Capability = 20
+	LibraryWrite       Capability = 21 // Legacy name
+	SavedQueryWrite    Capability = 21
 	ExtractorRead      Capability = 22
 	ExtractorWrite     Capability = 23
 	FileRead           Capability = 24
@@ -55,8 +57,10 @@ const (
 	KitDownload        Capability = 29
 	ScheduleRead       Capability = 30
 	ScheduleWrite      Capability = 31
-	SOARLibs           Capability = 32
-	SOAREmail          Capability = 33
+	SOARLibs           Capability = 32 // Legacy name
+	AnkoLibs           Capability = 32
+	SOAREmail          Capability = 33 // Legacy name
+	Email              Capability = 33
 	PlaybookRead       Capability = 34
 	PlaybookWrite      Capability = 35
 
@@ -81,12 +85,11 @@ const (
 
 	AgentSkillRead  Capability = 52
 	AgentSkillWrite Capability = 53
-	AgentRead       Capability = 54
-	AgentWrite      Capability = 55
-	TableRead       Capability = 56
-	TableWrite      Capability = 57
-	TableCreate     Capability = 58
-	_maxCap         Capability = 59 //REMINDER - when adding capabilities, make sure to expand this number
+	AgentWrite      Capability = 54
+	TableRead       Capability = 55
+	TableWrite      Capability = 56
+	TableCreate     Capability = 57
+	_maxCap         Capability = 58 //REMINDER - when adding capabilities, make sure to expand this number
 )
 
 type CapabilityCategory string
@@ -102,7 +105,8 @@ const (
 	MacrosCat         = `Macros`
 	NotificationsCat  = `Notifications`
 	PlaybooksCat      = `Playbooks`
-	QueryLibraryCat   = `Query Library`
+	QueryLibraryCat   = SavedQueriesCat // Legacy name
+	SavedQueriesCat   = `Saved Queries`
 	ResourcesCat      = `Resources`
 	AutomationsCat    = `Automations`
 	TemplatesCat      = `Templates`
@@ -189,12 +193,7 @@ func (cs CapabilitySet) Has(c Capability) bool {
 }
 
 func (cs CapabilitySet) HasOneOf(c []Capability) (has bool) {
-	for _, i := range c {
-		if cs.Has(i) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c, cs.Has)
 }
 
 // IsSet checks if a capability grant is set
@@ -304,10 +303,10 @@ func (c Capability) Name() string {
 		return `MacroRead`
 	case MacroWrite:
 		return `MacroWrite`
-	case LibraryRead:
-		return `LibraryRead`
-	case LibraryWrite:
-		return `LibraryWrite`
+	case SavedQueryRead:
+		return `SavedQueryRead`
+	case SavedQueryWrite:
+		return `SavedQueryWrite`
 	case ExtractorRead:
 		return `ExtractorRead`
 	case ExtractorWrite:
@@ -328,10 +327,10 @@ func (c Capability) Name() string {
 		return `ScheduleRead`
 	case ScheduleWrite:
 		return `ScheduleWrite`
-	case SOARLibs:
-		return `SOARLibs`
-	case SOAREmail:
-		return `SOAREmail`
+	case AnkoLibs:
+		return `AnkoLibs`
+	case Email:
+		return `Email`
 	case PlaybookRead:
 		return `PlaybookRead`
 	case PlaybookWrite:
@@ -372,8 +371,6 @@ func (c Capability) Name() string {
 		return `AgentSkillRead`
 	case AgentSkillWrite:
 		return `AgentSkillWrite`
-	case AgentRead:
-		return `AgentRead`
 	case AgentWrite:
 		return `AgentWrite`
 	case TableRead:
@@ -455,10 +452,10 @@ func (c Capability) Category() CapabilityCategory {
 	case PlaybookWrite:
 		return PlaybooksCat
 
-	case LibraryRead:
-		return QueryLibraryCat
-	case LibraryWrite:
-		return QueryLibraryCat
+	case SavedQueryRead:
+		return SavedQueriesCat
+	case SavedQueryWrite:
+		return SavedQueriesCat
 
 	case ResourceRead:
 		return ResourcesCat
@@ -469,9 +466,9 @@ func (c Capability) Category() CapabilityCategory {
 		return AutomationsCat
 	case ScheduleWrite:
 		return AutomationsCat
-	case SOARLibs:
+	case AnkoLibs:
 		return AutomationsCat
-	case SOAREmail:
+	case Email:
 		return AutomationsCat
 	case AlertRead:
 		return AutomationsCat
@@ -512,8 +509,6 @@ func (c Capability) Category() CapabilityCategory {
 	case AgentSkillRead:
 		return AgentsCat
 	case AgentSkillWrite:
-		return AgentsCat
-	case AgentRead:
 		return AgentsCat
 	case AgentWrite:
 		return AgentsCat
@@ -575,9 +570,13 @@ func (c *Capability) Parse(v string) (err error) {
 	case `macrowrite`:
 		*c = MacroWrite
 	case `libraryread`:
-		*c = LibraryRead
+		fallthrough
+	case `savedqueryread`:
+		*c = SavedQueryRead
 	case `librarywrite`:
-		*c = LibraryWrite
+		fallthrough
+	case `savedquerywrite`:
+		*c = SavedQueryWrite
 	case `extractorread`:
 		*c = ExtractorRead
 	case `extractorwrite`:
@@ -599,9 +598,13 @@ func (c *Capability) Parse(v string) (err error) {
 	case `schedulewrite`:
 		*c = ScheduleWrite
 	case `soarlibs`:
-		*c = SOARLibs
+		fallthrough
+	case `ankolibs`:
+		*c = AnkoLibs
 	case `soaremail`:
-		*c = SOAREmail
+		fallthrough
+	case `email`:
+		*c = Email
 	case `playbookread`:
 		*c = PlaybookRead
 	case `playbookwrite`:
@@ -642,8 +645,6 @@ func (c *Capability) Parse(v string) (err error) {
 		*c = AgentSkillRead
 	case `agentskillwrite`:
 		*c = AgentSkillWrite
-	case `agentread`:
-		*c = AgentRead
 	case `agentwrite`:
 		*c = AgentWrite
 	case `tableread`:
@@ -699,10 +700,10 @@ func (c Capability) String() string {
 		return `Macro Read`
 	case MacroWrite:
 		return `Macro Write`
-	case LibraryRead:
-		return `Search Library Read`
-	case LibraryWrite:
-		return `Search Library Write`
+	case SavedQueryRead:
+		return `Saved Query Read`
+	case SavedQueryWrite:
+		return `Saved Query Write`
 	case ExtractorRead:
 		return `Extractor Read`
 	case ExtractorWrite:
@@ -723,10 +724,10 @@ func (c Capability) String() string {
 		return `Schedule Read`
 	case ScheduleWrite:
 		return `Schedule Write`
-	case SOARLibs:
-		return `SOAR Libraries`
-	case SOAREmail:
-		return `SOAR Email`
+	case AnkoLibs:
+		return `Anko Libraries`
+	case Email:
+		return `Email`
 	case PlaybookRead:
 		return `Playbook Read`
 	case PlaybookWrite:
@@ -767,8 +768,6 @@ func (c Capability) String() string {
 		return `Read Agent Skills`
 	case AgentSkillWrite:
 		return `Write and Delete Agent Skills`
-	case AgentRead:
-		return `Read Agents`
 	case AgentWrite:
 		return `Write and Delete Agents`
 	case TableRead:
@@ -822,10 +821,10 @@ func (c Capability) Description() string {
 		return `User can read and use macros`
 	case MacroWrite:
 		return `User can create and modify macros`
-	case LibraryRead:
-		return `User can view and execute search library queries`
-	case LibraryWrite:
-		return `User can create and modify search library queries`
+	case SavedQueryRead:
+		return `User can view and execute saved queries`
+	case SavedQueryWrite:
+		return `User can create and modify saved queries`
 	case ExtractorRead:
 		return `User can view and use auto extractors`
 	case ExtractorWrite:
@@ -845,11 +844,11 @@ func (c Capability) Description() string {
 	case ScheduleRead:
 		return `User can view scheduled queries and see results`
 	case ScheduleWrite:
-		return `User can create and update scheduled queries and SOAR scripts`
-	case SOARLibs:
-		return `User can import SOAR libraries`
-	case SOAREmail:
-		return `User can use SOAR email functions`
+		return `User can create and update scheduled queries and scripts`
+	case AnkoLibs:
+		return `User can import Anko libraries`
+	case Email:
+		return `User can use email functions`
 	case PlaybookRead:
 		return `User can read playbooks`
 	case PlaybookWrite:
@@ -885,13 +884,11 @@ func (c Capability) Description() string {
 	case AlertWrite:
 		return `User can create, update, and delete alerts`
 	case LogbotAI:
-		return `User can use the AI completions and MCP services`
+		return `User can use the AI completions and MCP services, and read and access agents`
 	case AgentSkillRead:
 		return `User can read and access agent skills`
 	case AgentSkillWrite:
 		return `User can create, update, and delete agent skills`
-	case AgentRead:
-		return `User can read and access agents`
 	case AgentWrite:
 		return `User can create, update, and delete agents`
 	case TableRead:
@@ -923,13 +920,6 @@ func isGlob(pattern string) bool {
 	return strings.ContainsAny(pattern, globChars)
 }
 
-func matchGlob(pattern, val string) (r bool) {
-	if g, err := glob.Compile(pattern); err == nil && g != nil {
-		r = g.Match(val)
-	}
-	return
-}
-
 func checkGlob(pattern string) (err error) {
 	if isGlob(pattern) {
 		_, err = glob.Compile(pattern)
@@ -937,18 +927,9 @@ func checkGlob(pattern string) (err error) {
 	return
 }
 
-func matchTag(pattern, tag string) bool {
-	if pattern == tag {
-		return true
-	} else if isGlob(pattern) && matchGlob(pattern, tag) {
-		return true
-	}
-	return false
-}
-
 func (ta TagAccess) check(tg string) bool {
 	for _, v := range ta.Grants {
-		if matchTag(v, tg) {
+		if grantMatches(v, tg) {
 			return true
 		}
 	}
@@ -1000,8 +981,9 @@ func CheckTagAccess(tg string, prime TagAccess, set []TagAccess) (allowed bool) 
 
 // FilterTags returns the set of tags permitted within a given slice of tags.
 func FilterTags(tags []string, prime TagAccess, set []TagAccess) (r []string) {
+	m := newTagMatcher(prime, set)
 	for _, t := range tags {
-		if CheckTagAccess(t, prime, set) {
+		if m.match(t) {
 			r = append(r, t)
 		}
 	}
@@ -1027,12 +1009,7 @@ func (ud *UserDetails) FilterTags(all []string) (r []string) {
 	if ud.Admin {
 		return all
 	}
-	for _, t := range all {
-		if ud.HasTagAccess(t) {
-			r = append(r, t)
-		}
-	}
-	return
+	return FilterTags(all, ud.CBAC.Tags, ud.GroupTagAccess())
 }
 
 // CheckUserCapabilityAccess checks if a user has access to a given capability based on their direct and group assignments
@@ -1099,10 +1076,7 @@ func (t Token) ToPatch() TokenPatch {
 }
 
 // TokenListResponse is the type returned when querying a list of tokens.
-type TokenListResponse struct {
-	BaseListResponse
-	Results []Token
-}
+type TokenListResponse = ListResponse[Token]
 
 // TokenRegeneration is the structure used to request regeneration of an existing token
 type TokenRegeneration struct {

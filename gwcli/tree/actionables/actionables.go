@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -63,18 +64,16 @@ func listAction() action.Pair {
 		"List actionables available to your user.",
 		types.Actionable{},
 		func(fs *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.Actionable, error) {
-			lr, err := connection.Client.ListActionables(params.QueryOptions)
+			lr, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListActionables)
 			if err != nil {
 				return nil, err
 			}
-			return lr.Results, nil
+			return lr, nil
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ActionableRead},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ActionableRead},
 			},
 			DefaultColumns: []string{
 				"CommonFields.ID",
@@ -110,11 +109,9 @@ func get() action.Pair {
 			return []scaffold.Result{{Output: sb.String(), Success: true}}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage: "get " + ft.VariadicArgs("actionable ID", true),
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ActionableRead},
-				},
+			Usage: "get " + ft.VariadicArgs("actionable ID", true),
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ActionableRead},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				if fs.NArg() < 1 {
@@ -139,11 +136,9 @@ func create() action.Pair {
 		func(fields map[string]scaffoldcreate.Field, fs *pflag.FlagSet) (id any, invalid string, err error) {
 			// stuff common fields into the actionable
 			spec := types.Actionable{
-				CommonFields: types.CommonFields{
-					Name:        fields["name"].Provider.Get(),
-					Description: fields["description"].Provider.Get(),
-					Labels:      scaffoldcreate.GetLabelsFromField(fields["labels"]),
-				},
+				Name:        fields["name"].Provider.Get(),
+				Description: fields["description"].Provider.Get(),
+				Labels:      scaffoldcreate.GetLabelsFromField(fields["labels"]),
 			}
 
 			// attempt to read from the given JSON, if provided
@@ -161,13 +156,11 @@ func create() action.Pair {
 			return new.ID, "", err
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Long: "Create a new actionable empty or from JSON. " +
-					"Call " + stylesheet.Path(true, "~", "actionables", "json") + " to view the required schema or " +
-					"call " + stylesheet.Path(true, "~", "actionables", "get", "<ID>") + " to view an existing actionable as JSON.",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ActionableWrite},
-				},
+			Long: "Create a new actionable empty or from JSON. " +
+				"Call " + stylesheet.Path(true, "~", "actionables", "json") + " to view the required schema or " +
+				"call " + stylesheet.Path(true, "~", "actionables", "get", "<ID>") + " to view an existing actionable as JSON.",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ActionableWrite},
 			},
 		})
 }
@@ -225,11 +218,11 @@ func replace() action.Pair {
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
 			all, err := addtlFlags.GetBool(scaffold.FlagNameAllData)
 			clilog.GetFlag(err)
-			lr, err := connection.Client.ListActionables(types.QueryOptions{All: all})
+			lr, err := client.Collect(types.QueryOptions{All: all}, connection.Client.ListActionables, -1)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		func(IDs []string, fs *pflag.FlagSet) (_ []scaffold.Result, _ error) {
 			// This is an exactly1 function
@@ -306,11 +299,11 @@ func edit() action.Pair {
 		// caller's own actionables. An admin can still edit another user's actionable directly by
 		// ID; GetActionable (via SelectSub) is not scoped to the caller.
 		FetchSub: func() ([]types.Actionable, error) {
-			lr, err := connection.Client.ListActionables(types.QueryOptions{})
+			lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListActionables, -1)
 			if err != nil {
 				return nil, err
 			}
-			return lr.Results, nil
+			return lr, nil
 		},
 		GetFieldSub: func(item types.Actionable, fieldKey string) (string, error) {
 			switch fieldKey {
@@ -351,8 +344,8 @@ func edit() action.Pair {
 		},
 	}
 	return scaffoldedit.NewEditAction("actionable", "actionables", cfg, funcs,
-		scaffoldedit.Options{CommonOptions: scaffold.CommonOptions{
-			Requirements: annotations.Requirements{IPermissions: []types.Capability{types.ActionableRead}}}})
+		scaffoldedit.Options{
+			Requirements: annotations.Requirements{IPermissions: []types.Capability{types.ActionableRead}}})
 }
 
 func delete() action.Pair {
@@ -365,18 +358,16 @@ func delete() action.Pair {
 			return connection.Client.DeleteActionable(id)
 		},
 		func(param scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListActionables(param.QueryOptions)
+			lr, err := scaffold.CollectToLimit(param.QueryOptions, connection.Client.ListActionables)
 			if err != nil {
 				return nil, err
 			}
 
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ActionableRead, types.ActionableWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ActionableRead, types.ActionableWrite},
 			},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 		})

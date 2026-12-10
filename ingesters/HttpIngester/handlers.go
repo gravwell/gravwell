@@ -28,6 +28,7 @@ import (
 	"github.com/gravwell/gravwell/v4/ingest/log"
 	"github.com/gravwell/gravwell/v4/ingest/processors"
 	"github.com/gravwell/gravwell/v4/ingesters/utils"
+	"github.com/gravwell/gravwell/v4/ingesters/utils/clientip"
 	"github.com/gravwell/gravwell/v4/timegrinder"
 )
 
@@ -39,12 +40,15 @@ const (
 )
 
 // note that handleFuncs should read from the reader, not from the Request.Body.
-type handleFunc func(*handler, routeHandler, http.ResponseWriter, *http.Request, io.Reader, net.IP)
+type handleFunc func(*handler, routeHandler, http.ResponseWriter, *http.Request, io.Reader)
 
 type routeHandler struct {
 	ignoreTs      bool
 	tag           entry.EntryTag
 	tg            *timegrinder.TimeGrinder
+	bounds        tsBounds                 // a timestamp from the data outside of these is not used, the zero value allows anything
+	unwindowed    *timegrinder.TimeGrinder // tg without its window, used to report a rejected timestamp, nil to not report
+	rejects       *tsRejectLog             // warns about replaced timestamps, nil to stay quiet
 	handler       handleFunc
 	auth          authHandler
 	pproc         *processors.ProcessorSet
@@ -64,11 +68,13 @@ type handler struct {
 	auth                  map[route]authHandler
 	custom                map[route]http.Handler
 	healthCheckURL        string
+	resolver              atomic.Pointer[clientip.Resolver]
+	legacyWarn            *clientip.LegacyWarner
 	maxConcurrentRequests int64
-	activeRequests        int64
+	activeRequests        atomic.Int64
 }
 
-func (rh routeHandler) handle(h *handler, w http.ResponseWriter, req *http.Request, rdr io.Reader, ip net.IP) {
+func (rh routeHandler) handle(h *handler, w http.ResponseWriter, req *http.Request, rdr io.Reader) {
 	if w == nil {
 		return
 	} else if rdr == nil || h == nil || rh.handler == nil {
@@ -76,7 +82,7 @@ func (rh routeHandler) handle(h *handler, w http.ResponseWriter, req *http.Reque
 		return
 	}
 	rh.paramAttacher.process(req)
-	rh.handler(h, rh, w, req, rdr, ip)
+	rh.handler(h, rh, w, req, rdr)
 }
 
 func newHandler(igst *ingest.IngestMuxer, lgr *log.Logger, reqSI, entSI, bytesSI *utils.StatsItem, maxConcurrent int) (h *handler, err error) {
@@ -95,6 +101,7 @@ func newHandler(igst *ingest.IngestMuxer, lgr *log.Logger, reqSI, entSI, bytesSI
 			reqSI:                 reqSI,
 			entSI:                 entSI,
 			bytesSI:               bytesSI,
+			legacyWarn:            clientip.NewLegacyWarner(lgr),
 			maxConcurrentRequests: int64(maxConcurrent),
 		}
 	}
@@ -201,8 +208,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if h.maxConcurrentRequests > 0 {
 		//increment active requests
-		curr := atomic.AddInt64(&h.activeRequests, 1)
-		defer atomic.AddInt64(&h.activeRequests, -1)
+		curr := h.activeRequests.Add(1)
+		defer h.activeRequests.Add(-1)
 
 		// add header value letting the client know how many outstanding requests are available
 		addMaxRequestHeadRoom(h.maxConcurrentRequests, curr, w.Header())
@@ -217,10 +224,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// we might actually do something with this defer the cleanup
 	defer drainAndClose(r.Body)
-	ip := getRemoteIP(r)
+
+	// resolve the client once, the auth handlers and request logging read it back from the request
+	r, _ = h.attachClient(w, r)
+
 	rdr, err := getReadableBody(r)
 	if err != nil {
-		h.lgr.Error("failed to get body reader", log.KV("src", ip), log.KVErr(err))
+		h.lgr.Error("failed to get body reader", srcKVs(r, log.KVErr(err))...)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -266,13 +276,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	debugout("LOOK UP ROUTE: %s %s %v\n", rt.method, rt.uri, ok)
 	if !ok || rh.handler == nil {
 		debugout("NO ROUTE\n")
-		h.lgr.Info("bad request URL", log.KV("src", ip), log.KV("url", rt.uri), log.KV("method", r.Method))
+		h.lgr.Info("bad request URL", srcKVs(r, log.KV("url", rt.uri), log.KV("method", r.Method))...)
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	if rh.auth != nil {
 		if err := rh.auth.AuthRequest(r); err != nil {
-			h.lgr.Info("access denied", log.KV("src", getRemoteIP(r)), log.KV("url", rt.uri), log.KVErr(err))
+			h.lgr.Info("access denied", srcKVs(r, log.KV("url", rt.uri), log.KVErr(err))...)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -281,16 +291,56 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInsufficientStorage)
 		return
 	}
-	rh.handle(h, w, r, rdr, ip)
+	rh.handle(h, w, r, rdr)
 }
+
+// setTimegrinders sets tg, built by newTG with the window, and the unwindowed copy used to report rejections.
+func (rh *routeHandler) setTimegrinders(window timegrinder.TimestampWindow, newTG func(timegrinder.TimestampWindow) (*timegrinder.TimeGrinder, error)) (err error) {
+	if rh.tg, err = newTG(window); err != nil || !window.Enabled() {
+		rh.unwindowed = rh.tg
+		return
+	}
+	rh.unwindowed, err = newTG(timegrinder.TimestampWindow{})
+	return
+}
+
+// extractTS pulls a timestamp out of data, one outside of the route's bounds is treated as not found.
+// When the route reports them, rejected is the text of a timestamp that the bounds or the window would not take.
+func (rh routeHandler) extractTS(data []byte) (ts time.Time, ok bool, rejected string, err error) {
+	if rh.tg == nil {
+		return
+	}
+	if rh.unwindowed != nil && rh.unwindowed != rh.tg {
+		// look without the window first so that data with no timestamp in it is only scanned once
+		if ts, ok, err = rh.unwindowed.Extract(data); err != nil || !ok || (rh.tg.TSWindow.Valid(ts) && rh.bounds.valid(ts)) {
+			return
+		}
+		// the first timestamp was rejected, the windowed grinder may still find a later one it takes
+	}
+	if ts, ok, err = rh.tg.Extract(data); err != nil || (!ok && rh.unwindowed == rh.tg) {
+		return // with no window, nothing found means nothing was rejected
+	} else if ok && rh.bounds.valid(ts) {
+		return
+	}
+	ok = false
+	if rh.unwindowed != nil {
+		// this is the first timestamp in the data, with several it may not be the one that was rejected
+		if _, _, start, end, hit := rh.unwindowed.DebugMatch(data); hit {
+			rejected = string(data[start:min(end, start+hecMaxOriginalTimestamp)])
+		}
+	}
+	return
+}
+
 func (h *handler) handleEntry(cfg routeHandler, b []byte, ip net.IP, tag entry.EntryTag) (err error) {
 	var ts entry.Timestamp
+	var rejected string
 	if cfg.ignoreTs || cfg.tg == nil {
 		ts = entry.Now()
 	} else {
 		var hts time.Time
 		var ok bool
-		if hts, ok, err = cfg.tg.Extract(b); err != nil {
+		if hts, ok, rejected, err = cfg.extractTS(b); err != nil {
 			h.lgr.Warn("catastrophic error from timegrinder", log.KVErr(err))
 			ts = entry.Now()
 		} else if !ok {
@@ -306,6 +356,10 @@ func (h *handler) handleEntry(cfg routeHandler, b []byte, ip net.IP, tag entry.E
 		Data: b,
 	}
 	cfg.paramAttacher.attach(&e)
+	if rejected != `` {
+		e.AddEnumeratedValueEx(hecOriginalTimestampEV, rejected) // a timestamp in the data that we did not use
+		cfg.rejects.note(h.lgr, rejected)
+	}
 	debugout("Handling: %+v\n", e)
 	if err = cfg.pproc.ProcessContext(&e, exitCtx); err != nil {
 		h.lgr.Error("failed to send entry", log.KVErr(err))
@@ -363,7 +417,8 @@ func (r route) String() string {
 	return r.method + "://" + path.Clean(r.uri)
 }
 
-func handleMulti(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader, ip net.IP) {
+func handleMulti(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader) {
+	ip := requestIP(r)
 	debugout("multhandler\n")
 
 	var entriesCount int
@@ -389,7 +444,7 @@ func handleMulti(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Re
 		byteCount += int64(len(bts))
 		// we have to do a bytes.Clone on the output because the bufio.Scanner does internal buffer reuse
 		if err := h.handleEntry(cfg, bytes.Clone(bts), ip, cfg.tag); err != nil {
-			h.lgr.Error("failed to handle entry", log.KV("src", ip), log.KVErr(err))
+			h.lgr.Error("failed to handle entry", srcKVs(r, log.KVErr(err))...)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -399,13 +454,14 @@ func handleMulti(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Re
 		if errors.Is(err, bufio.ErrTooLong) {
 			err = fmt.Errorf("Buffer-Size (%d) exceeded: %w", cfg.bufferSize, err)
 		}
-		h.lgr.Warn("failed to handle multiline upload", log.KV("src", ip), log.KVErr(err))
+		h.lgr.Warn("failed to handle multiline upload", srcKVs(r, log.KVErr(err))...)
 		w.WriteHeader(http.StatusBadRequest)
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-func handleSingle(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader, ip net.IP) {
+func handleSingle(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.Request, rdr io.Reader) {
+	ip := requestIP(r)
 	bodyReadLimit := int64(maxBody + 1)
 	//using a limited Reader here makes sense because we are going to be eating the entire HTTP request body as a single entry
 	lr := io.LimitedReader{R: rdr, N: bodyReadLimit}
@@ -424,7 +480,7 @@ func handleSingle(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.R
 
 	b, err := io.ReadAll(&lr)
 	if err != nil && err != io.EOF {
-		h.lgr.Info("got bad request", log.KV("src", ip), log.KVErr(err))
+		h.lgr.Info("got bad request", srcKVs(r, log.KVErr(err))...)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	} else if len(b) > maxBody || lr.N == 0 {
@@ -433,11 +489,11 @@ func handleSingle(h *handler, cfg routeHandler, w http.ResponseWriter, r *http.R
 		return
 	}
 	if len(b) == 0 {
-		h.lgr.Info("got an empty post", log.KV("src", ip))
+		h.lgr.Info("got an empty post", srcKVs(r)...)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	} else if err = h.handleEntry(cfg, b, ip, cfg.tag); err != nil {
-		h.lgr.Error("failed to handle entry", log.KV("src", ip), log.KVErr(err))
+		h.lgr.Error("failed to handle entry", srcKVs(r, log.KVErr(err))...)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}

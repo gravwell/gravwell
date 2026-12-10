@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/dustin/go-humanize/english"
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -32,6 +33,7 @@ import (
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/phrases"
+	"github.com/gravwell/gravwell/v4/gwcli/tree/automation/internal/clearresults"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold/scaffoldcreate"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold/scaffolddelete"
@@ -68,16 +70,13 @@ func listActions() action.Pair {
 	return scaffoldlist.NewListAction("list flows", "Lists information about flows you can access.",
 		types.Flow{},
 		func(fs *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.Flow, error) {
-			baseList, err := connection.Client.ListFlows(params.QueryOptions)
-			return baseList.Results, err
+			return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListFlows)
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead},
-					XPermissions: []types.Capability{types.ScheduleRead},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead},
+				XPermissions: []types.Capability{types.ScheduleRead},
 			},
 			DefaultColumns: []string{
 				"CommonFields.ID",
@@ -163,28 +162,23 @@ func importCreate() action.Pair {
 			}
 
 			spec := types.Flow{
-				CommonFields: types.CommonFields{
-					Name:        cfg["name"].Provider.Get(),
-					Description: cfg["desc"].Provider.Get(),
-					Readers:     types.ACL{GIDs: groups},
-				},
-				AutomationCommonFields: types.AutomationCommonFields{
-					Schedule: cfg["frequency"].Provider.Get(),
-				},
-				Flow: json,
+				Name:        cfg["name"].Provider.Get(),
+				Description: cfg["desc"].Provider.Get(),
+				Readers:     types.ACL{GIDs: groups},
+				Schedule:    cfg["frequency"].Provider.Get(),
+				Flow:        json,
 			}
 			var result types.Flow
 			result, err = connection.Client.CreateFlow(spec)
 			id = result.ID
 			return
 		},
-		scaffoldcreate.Options{CommonOptions: scaffold.CommonOptions{
+		scaffoldcreate.Options{
 			Use: "import",
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.ScheduleWrite},
 				XPermissions: []types.Capability{types.ScheduleWrite},
-			},
-		}})
+			}})
 }
 
 func download() action.Pair {
@@ -216,16 +210,14 @@ func download() action.Pair {
 			return []scaffold.Result{{Output: flow.Flow, Success: true}}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					ft.Output.Register(fs)
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead},
-					XPermissions: []types.Capability{types.ScheduleRead},
-				},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				ft.Output.Register(fs)
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead},
+				XPermissions: []types.Capability{types.ScheduleRead},
 			},
 
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
@@ -246,28 +238,26 @@ func delete() action.Pair {
 			return connection.Client.DeleteFlow(id)
 		},
 		func(params scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListFlows(params.QueryOptions)
+			lr, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListFlows)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		}, scaffolddelete.Options{
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }
 
 func listFlowItems() ([]multiselectlist.SelectableItem[string], error) {
-	lr, err := connection.Client.ListFlows(types.QueryOptions{})
+	lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListFlows, -1)
 	if err != nil {
 		return nil, err
 	}
-	return listitem.WrapAssets(lr.Results), nil
+	return listitem.WrapAssets(lr), nil
 }
 
 func getBackfillFlags(fs *pflag.FlagSet) (enable, disable bool, err error) {
@@ -308,12 +298,10 @@ func cancel() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "cancel",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Use: "cancel",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }
@@ -330,12 +318,12 @@ func backfillToggle() action.Pair {
 				return nil, err
 			}
 
-			baseList, err := connection.Client.ListFlows(types.QueryOptions{})
+			baseList, err := client.Collect(types.QueryOptions{}, connection.Client.ListFlows, -1)
 			if err != nil {
 				return nil, err
 			}
-			itms := make([]types.Flow, 0, len(baseList.Results))
-			for _, f := range baseList.Results {
+			itms := make([]types.Flow, 0, len(baseList))
+			for _, f := range baseList {
 				if enable && f.BackfillEnabled {
 					continue
 				} else if disable && !f.BackfillEnabled {
@@ -378,18 +366,16 @@ func backfillToggle() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "backfill",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool("enable", false, "enable backfill")
-					fs.Bool("disable", false, "disable backfill")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-				},
+			Use: "backfill",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool("enable", false, "enable backfill")
+				fs.Bool("disable", false, "disable backfill")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				_, _, err = getBackfillFlags(fs)
@@ -408,21 +394,16 @@ func clear() action.Pair {
 		func(IDs []string, _ *pflag.FlagSet) (results []scaffold.Result, _ error) {
 			results = make([]scaffold.Result, len(IDs))
 			for i, ID := range IDs {
-				if err := connection.Client.ClearFlowResults(ID); err != nil {
-					results[i] = scaffold.Result{Success: false, Output: fmt.Sprintf("failed to clear results for flow %s: %v", ID, err)}
-				} else {
-					results[i] = scaffold.Result{Success: true, Output: fmt.Sprintf("successfully cleared results for flow %s", ID)}
-				}
+				response, err := connection.Client.ClearFlowResults(ID)
+				results[i] = clearresults.ToResult("flow", ID, response, err)
 			}
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "clear",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Use: "clear",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleRead, types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 		})
 }
@@ -453,20 +434,18 @@ func parse() action.Pair {
 			return []scaffold.Result{{Output: "successfully parsed flow", Success: true}}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage: "parse " + ft.MutuallyExclusive("<flow string>", "--path=path/to/file"),
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					ft.Path.Register(fs, "", "file containing the flow to parse.\n"+
-						"Mutually exclusive with --stdin and bare arguments")
-					fs.Bool("stdin", false, ft.NonInteractiveOnly()+" read the flow string from stdin.\n"+
-						"Mutually exclusive with --path")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ScheduleWrite},
-					XPermissions: []types.Capability{types.ScheduleWrite},
-				},
+			Usage: "parse " + ft.MutuallyExclusive("<flow string>", "--path=path/to/file"),
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				ft.Path.Register(fs, "", "file containing the flow to parse.\n"+
+					"Mutually exclusive with --stdin and bare arguments")
+				fs.Bool("stdin", false, ft.NonInteractiveOnly()+" read the flow string from stdin.\n"+
+					"Mutually exclusive with --path")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ScheduleWrite},
+				XPermissions: []types.Capability{types.ScheduleWrite},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				parseFileContent = "" // ensure it is clear before each action
@@ -549,28 +528,23 @@ func create() action.Pair {
 			backfill, _ := strconv.ParseBool(fields["backfill"].Provider.Get())
 
 			newFlow, err := connection.Client.CreateFlow(types.Flow{
-				CommonFields: types.CommonFields{
-					Name:        fields["name"].Provider.Get(),
-					Description: fields["desc"].Provider.Get(),
-					Labels:      scaffoldcreate.GetLabelsFromField(fields["labels"]),
-				},
-				AutomationCommonFields: types.AutomationCommonFields{
-					Schedule:        fields["schedule"].Provider.Get(),
-					Disabled:        !enabled,
-					BackfillEnabled: backfill,
-				},
-				Flow: string(flowContent),
+				Name:            fields["name"].Provider.Get(),
+				Description:     fields["desc"].Provider.Get(),
+				Labels:          scaffoldcreate.GetLabelsFromField(fields["labels"]),
+				Schedule:        fields["schedule"].Provider.Get(),
+				Disabled:        !enabled,
+				BackfillEnabled: backfill,
+				Flow:            string(flowContent),
 			})
 			if err != nil {
 				return 0, "", err
 			}
 			return newFlow.ID, "", nil
 		},
-		scaffoldcreate.Options{CommonOptions: scaffold.CommonOptions{
+		scaffoldcreate.Options{
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.ScheduleWrite},
 				XPermissions: []types.Capability{types.ScheduleWrite},
-			},
-		}})
+			}})
 
 }

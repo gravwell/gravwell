@@ -8,6 +8,8 @@
 
 package types
 
+import "errors"
+
 // Dashboard defines tiles and searches to show a dashboard in the UI.
 type Dashboard struct {
 	CommonFields
@@ -16,22 +18,16 @@ type Dashboard struct {
 	LiveUpdate  DashboardLiveUpdateSettings
 	Searches    map[string]DashboardSearchable
 	Tiles       map[string]DashboardTile
-	Timeframe   DashboardTimeframe
+	Timeframe   Timeframe
 }
 
 // DashboardLiveUpdateSettings describes Live Update behavior for a Dashboard.
 type DashboardLiveUpdateSettings struct {
-	Enabled  bool
-	Interval string
-}
+	Enabled bool
 
-// DashboardTimeframe represents a timeframe: a relative or absolute period of time.
-// Kind determines the variant: "range" uses Start and End (RFC3339 or datemath strings),
-// "preview" uses only Kind.
-type DashboardTimeframe struct {
-	Kind  string
-	Start string `json:",omitempty"`
-	End   string `json:",omitempty"`
+	// Interval is the number of seconds between Live Update refreshes.
+	// Zero means the client's default.
+	Interval uint32
 }
 
 // DashboardGrid describes top-level grid layout options for a Dashboard.
@@ -48,7 +44,7 @@ type DashboardSearchable struct {
 	Color             string `json:",omitempty"`
 	Name              string `json:",omitempty"`
 	Reference         Searchable
-	TimeframeOverride *DashboardTimeframe `json:",omitempty"`
+	TimeframeOverride *Timeframe `json:",omitempty"`
 }
 
 // Kind values for Searchable. Which of these are legal depends on the consumer.
@@ -105,7 +101,7 @@ type DashboardPatch struct {
 	LiveUpdate  Optional[DashboardLiveUpdateSettings]    `json:",omitzero"`
 	Searches    Optional[map[string]DashboardSearchable] `json:",omitzero"`
 	Tiles       Optional[map[string]DashboardTile]       `json:",omitzero"`
-	Timeframe   Optional[DashboardTimeframe]             `json:",omitzero"`
+	Timeframe   Optional[Timeframe]                      `json:",omitzero"`
 }
 
 // ToPatch converts d into a DashboardPatch with every field set.
@@ -121,7 +117,54 @@ func (d Dashboard) ToPatch() DashboardPatch {
 	}
 }
 
-type DashboardListResponse struct {
-	BaseListResponse
-	Results []Dashboard
+type DashboardListResponse = ListResponse[Dashboard]
+
+// DashboardSearchLaunchRequest describes options for launching the searches of a dashboard.
+// Every field is optional.
+type DashboardSearchLaunchRequest struct {
+	// SearchTimeframes wins over every other timeframe, keyed by Searches key.
+	SearchTimeframes map[string]Timeframe `json:",omitempty"`
+	// Timeframe applies where there is no entry and no TimeframeOverride.
+	Timeframe *Timeframe `json:",omitempty"`
+	// Variables supplies values for template variables, keyed by the full variable name
+	// including the %% prefix and postfix (e.g. "%%IP%%"). Values apply dashboard-wide.
+	Variables map[string]string `json:",omitempty"`
+}
+
+// Validate checks that every variable has a name. The server checks the timeframes.
+func (req DashboardSearchLaunchRequest) Validate() error {
+	for k := range req.Variables {
+		if k == "" {
+			return errors.New("Variables may not contain an empty name")
+		}
+	}
+	return nil
+}
+
+// DashboardSearchLaunchResponse is the outcome of launching the searches of a dashboard.
+// Results maps each key of the dashboard's Searches to the result of launching that Searchable.
+type DashboardSearchLaunchResponse struct {
+	Results map[string]DashboardSearchLaunchResult
+}
+
+// DashboardSearchLaunchStatus is the discriminator for DashboardSearchLaunchResult.
+type DashboardSearchLaunchStatus string
+
+const (
+	DashboardSearchLaunchStatusLaunched DashboardSearchLaunchStatus = "launched"
+	DashboardSearchLaunchStatusFailed   DashboardSearchLaunchStatus = "failed"
+)
+
+// DashboardSearchLaunchResult is the result of launching a single Searchable of a dashboard.
+// It is a flattened representation of the API's discriminated union: Launch is set when
+// Status is "launched", Error is set when Status is "failed".
+type DashboardSearchLaunchResult struct {
+	Status DashboardSearchLaunchStatus
+	Launch *LaunchResponse `json:",omitempty"`
+	Error  string          `json:",omitempty"`
+}
+
+// Launched reports whether the Searchable was resolved and its search started.
+func (r DashboardSearchLaunchResult) Launched() bool {
+	return r.Status == DashboardSearchLaunchStatusLaunched && r.Launch != nil
 }

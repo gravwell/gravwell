@@ -20,6 +20,7 @@ import (
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/phrases"
 	"github.com/gravwell/gravwell/v4/gwcli/tree/query/datascope"
@@ -228,7 +229,7 @@ func HandleFGCobraSearch(s *grav.Search, flags QueryFlags, stdout, stderr io.Wri
 			case <-ping:
 				return
 			default:
-				s.Ping()
+				s.Refresh()
 				clilog.Writer.Debugf("pinged fg query %s", s.ID)
 				time.Sleep(sleepTime)
 			}
@@ -236,13 +237,13 @@ func HandleFGCobraSearch(s *grav.Search, flags QueryFlags, stdout, stderr io.Wri
 	}()
 	// if we are not in noInteractive mode, spawn a spinner to show that we didn't just hang during processing
 	var spnr *tea.Program
-	if !flags.NoInteractive {
+	if state.Interactive() {
 		spnr = stylesheet.CobraSpinner("(cancel with ctrl+c)")
 		go spnr.Run()
 	}
 
 	// if we are in noInteractive mode or were given an output file, the results will be streamed
-	if flags.NoInteractive || flags.OutPath != "" {
+	if !state.Interactive() || flags.OutPath != "" {
 		// ensure we stop our other goroutines when the job is done
 		defer func() {
 			close(ping)

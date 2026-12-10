@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -112,22 +113,21 @@ func list() action.Pair {
 	)
 	return scaffoldlist.NewListAction(short, long,
 		wrappedTemplate{}, func(fs *pflag.FlagSet, params scaffoldlist.DataParameters) ([]wrappedTemplate, error) {
-			resp, err := connection.Client.ListTemplates(params.QueryOptions)
+			resp, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListTemplates)
 			if err != nil {
 				return nil, err
 			}
-			return wrap(resp.Results), nil
+			return wrap(resp), nil
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{AddtlFlags: func() *pflag.FlagSet {
+			AddtlFlags: func() *pflag.FlagSet {
 				addtlFlags := &pflag.FlagSet{}
 				return addtlFlags
 			},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.TemplateRead},
-					XPermissions: []types.Capability{types.TemplateRead},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.TemplateRead},
+				XPermissions: []types.Capability{types.TemplateRead},
 			},
 
 			DefaultColumns: []string{
@@ -150,18 +150,16 @@ func delete() action.Pair {
 			return connection.Client.DeleteTemplate(id)
 		},
 		func(params scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListTemplates(params.QueryOptions)
+			lr, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListTemplates)
 			if err != nil {
 				return nil, err
 			}
 
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		}, scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.TemplateRead, types.TemplateWrite},
-					XPermissions: []types.Capability{types.TemplateWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.TemplateRead, types.TemplateWrite},
+				XPermissions: []types.Capability{types.TemplateWrite},
 			},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 		})
@@ -184,8 +182,7 @@ func edit() action.Pair {
 			return connection.Client.GetTemplate(id)
 		},
 		FetchSub: func() ([]types.Template, error) {
-			resp, err := connection.Client.ListTemplates(types.QueryOptions{})
-			return resp.Results, err
+			return client.Collect(types.QueryOptions{}, connection.Client.ListTemplates, -1)
 		},
 		GetFieldSub: func(item types.Template, fieldKey string) (string, error) {
 			switch fieldKey {
@@ -220,11 +217,9 @@ func edit() action.Pair {
 	}
 	return scaffoldedit.NewEditAction("template", "templates", cfg, funcs,
 		scaffoldedit.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.TemplateRead, types.TemplateWrite},
-					XPermissions: []types.Capability{types.TemplateRead, types.TemplateWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.TemplateRead, types.TemplateWrite},
+				XPermissions: []types.Capability{types.TemplateRead, types.TemplateWrite},
 			},
 		})
 }
@@ -238,11 +233,11 @@ type content struct {
 func show() action.Pair {
 	return scaffoldselect.NewSelectAction("display template contents", "Display the contents of a template", "template",
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListTemplates(types.QueryOptions{}) // TODO need to pass in params
+			lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListTemplates, -1) // TODO need to pass in params
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		func(IDs []string, addtlFlags *pflag.FlagSet) (results []scaffold.Result, _ error) {
 			asJSON, err := addtlFlags.GetBool(ft.JSON.Name())
@@ -302,17 +297,15 @@ func show() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "show",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					ft.JSON.Register(fs)
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.TemplateRead},
-					XPermissions: []types.Capability{types.TemplateRead},
-				},
+			Use: "show",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				ft.JSON.Register(fs)
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.TemplateRead},
+				XPermissions: []types.Capability{types.TemplateRead},
 			},
 		})
 }
@@ -343,13 +336,11 @@ func create() action.Pair {
 			}
 
 			newTemplate, err := connection.Client.CreateTemplate(types.Template{
-				CommonFields: types.CommonFields{
-					Name:        fields["name"].Provider.Get(),
-					Description: fields["desc"].Provider.Get(),
-					Labels:      scaffoldcreate.GetLabelsFromField(fields["labels"]),
-				},
-				Query:     content.Query,
-				Variables: content.Variables,
+				Name:        fields["name"].Provider.Get(),
+				Description: fields["desc"].Provider.Get(),
+				Labels:      scaffoldcreate.GetLabelsFromField(fields["labels"]),
+				Query:       content.Query,
+				Variables:   content.Variables,
 			})
 			if err != nil {
 				return 0, "", err
@@ -358,13 +349,11 @@ func create() action.Pair {
 
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Long: "Create a new template. It will be empty unless you specify a --path to a JSON file.\n" +
-					"Call " + stylesheet.Path(true, "~", "templates", "json") + " to see the format of the JSON file.",
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.TemplateWrite},
-					XPermissions: []types.Capability{types.TemplateWrite},
-				},
+			Long: "Create a new template. It will be empty unless you specify a --path to a JSON file.\n" +
+				"Call " + stylesheet.Path(true, "~", "templates", "json") + " to see the format of the JSON file.",
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.TemplateWrite},
+				XPermissions: []types.Capability{types.TemplateWrite},
 			},
 
 			IDIsSuccessMessage: true,

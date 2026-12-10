@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -53,14 +54,11 @@ func listAction() action.Pair {
 	return scaffoldlist.NewListAction("list playbooks", "List playbooks available to your user.",
 		types.Playbook{},
 		func(fs *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.Playbook, error) {
-			resp, err := connection.Client.ListPlaybooks(params.QueryOptions)
-			return resp.Results, err
+			return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListPlaybooks)
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{IPermissions: []types.Capability{types.PlaybookRead}},
-			},
+			Requirements: annotations.Requirements{IPermissions: []types.Capability{types.PlaybookRead}},
 			DefaultColumns: []string{
 				"CommonFields.ID",
 				"CommonFields.Name",
@@ -74,12 +72,12 @@ func download() action.Pair {
 	return scaffoldselect.NewSelectAction("download the content of a playbook",
 		"Download the markdown body of a playbook for use locally.",
 		"playbook", func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListPlaybooks(types.QueryOptions{})
+			lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListPlaybooks, -1)
 			if err != nil {
 				return nil, err
 			}
 
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		func(IDs []string, addtlFlags *pflag.FlagSet) (results []scaffold.Result, _ error) {
 			// check for output
@@ -120,17 +118,15 @@ func download() action.Pair {
 			return []scaffold.Result{{Output: pb.Body + "\n", Success: true}}, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "download",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					ft.Output.Register(fs)
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.PlaybookRead},
-					XPermissions: []types.Capability{types.PlaybookRead},
-				},
+			Use: "download",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				ft.Output.Register(fs)
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.PlaybookRead},
+				XPermissions: []types.Capability{types.PlaybookRead},
 			},
 			Exactly1: true,
 		})
@@ -168,27 +164,23 @@ func create() action.Pair {
 			}
 
 			pb := types.Playbook{
-				CommonFields: types.CommonFields{
-					Name:        cfg["name"].Provider.Get(),
-					Description: cfg["desc"].Provider.Get(),
-					Labels:      scaffoldcreate.GetLabelsFromField(cfg["labels"]),
-				},
-				Body: body,
+				Name:        cfg["name"].Provider.Get(),
+				Description: cfg["desc"].Provider.Get(),
+				Labels:      scaffoldcreate.GetLabelsFromField(cfg["labels"]),
+				Body:        body,
 			}
 			result, err := connection.Client.CreatePlaybook(pb)
 			return result.ID, "", err
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					ft.Path.Register(fs, "", "markdown file. Overwrites --content.")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.PlaybookWrite},
-					XPermissions: []types.Capability{types.PlaybookWrite},
-				},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				ft.Path.Register(fs, "", "markdown file. Overwrites --content.")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.PlaybookWrite},
+				XPermissions: []types.Capability{types.PlaybookWrite},
 			},
 		})
 }
@@ -203,18 +195,16 @@ func delete() action.Pair {
 			return connection.Client.DeletePlaybook(id)
 		},
 		func(params scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListPlaybooks(params.QueryOptions)
+			lr, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListPlaybooks)
 			if err != nil {
 				return nil, err
 			}
 
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		}, scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.PlaybookRead, types.PlaybookWrite},
-					XPermissions: []types.Capability{types.PlaybookWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.PlaybookRead, types.PlaybookWrite},
+				XPermissions: []types.Capability{types.PlaybookWrite},
 			},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 		})
@@ -237,8 +227,7 @@ func edit() action.Pair {
 			return connection.Client.GetPlaybook(id)
 		},
 		FetchSub: func() ([]types.Playbook, error) {
-			resp, err := connection.Client.ListPlaybooks(types.QueryOptions{})
-			return resp.Results, err
+			return client.Collect(types.QueryOptions{}, connection.Client.ListPlaybooks, -1)
 		},
 		GetFieldSub: func(item types.Playbook, fieldKey string) (string, error) {
 			switch fieldKey {
@@ -273,11 +262,9 @@ func edit() action.Pair {
 	}
 	return scaffoldedit.NewEditAction("playbook", "playbooks", cfg, funcs,
 		scaffoldedit.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.PlaybookRead, types.PlaybookWrite},
-					XPermissions: []types.Capability{types.PlaybookRead, types.PlaybookWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.PlaybookRead, types.PlaybookWrite},
+				XPermissions: []types.Capability{types.PlaybookRead, types.PlaybookWrite},
 			},
 		})
 }

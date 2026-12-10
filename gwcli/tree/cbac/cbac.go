@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -76,12 +77,10 @@ func listCapabilities() action.Pair {
 			"Desc": "Description",
 		},
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "capabilities",
-				Aliases: []string{"caps", "list-caps", "list-capabilities"},
-				Requirements: annotations.Requirements{
-					DeploymentHasCBAC: true,
-				},
+			Use:     "capabilities",
+			Aliases: []string{"caps", "list-caps", "list-capabilities"},
+			Requirements: annotations.Requirements{
+				DeploymentHasCBAC: true,
 			},
 			DefaultColumns: []string{"Category", "Name", "Desc"},
 		})
@@ -99,12 +98,10 @@ func listTemplates() action.Pair {
 			"Desc": "Description",
 		},
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "templates",
-				Aliases: []string{"list-templates"},
-				Requirements: annotations.Requirements{
-					DeploymentHasCBAC: true,
-				},
+			Use:     "templates",
+			Aliases: []string{"list-templates"},
+			Requirements: annotations.Requirements{
+				DeploymentHasCBAC: true,
 			},
 			DefaultColumns: []string{"Name", "Desc", "Caps"},
 		})
@@ -162,12 +159,10 @@ func myCapabilities() action.Pair {
 		},
 		nil, // implicit in the wrapper type
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "my",
-				Aliases: []string{"self", "current", "my-capabilities", "my-caps"},
-				Requirements: annotations.Requirements{
-					DeploymentHasCBAC: true,
-				},
+			Use:     "my",
+			Aliases: []string{"self", "current", "my-capabilities", "my-caps"},
+			Requirements: annotations.Requirements{
+				DeploymentHasCBAC: true,
 			},
 			DefaultColumns: []string{"Category", "Name", "UserGrant", "GroupGrants"},
 		})
@@ -212,19 +207,17 @@ func get() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "get",
-				Aliases: []string{"users", "groups"},
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Int32Slice("uids", nil, "IDs of the users to include")
-					fs.Int32Slice("gids", nil, "IDs of the groups to include")
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					DeploymentHasCBAC: true,
-					UserIsAdmin:       true,
-				},
+			Use:     "get",
+			Aliases: []string{"users", "groups"},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Int32Slice("uids", nil, "IDs of the users to include")
+				fs.Int32Slice("gids", nil, "IDs of the groups to include")
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				DeploymentHasCBAC: true,
+				UserIsAdmin:       true,
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (_ string, err error) {
 				uids, err = fs.GetInt32Slice("uids")
@@ -484,15 +477,15 @@ func set() action.Pair {
 				Provider: scaffoldcreate.NewMSLProvider(nil, scaffoldcreate.MSLOptions{
 					ListOptions: multiselectlist.Options{},
 					SetArgsInsertItems: func(currentItems []multiselectlist.SelectableItem[string]) (_ []multiselectlist.SelectableItem[string]) {
-						lr, err := connection.Client.ListUsers(types.QueryOptions{})
+						lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListUsers, -1)
 						if err != nil {
 							clilog.Writer.Error("failed to get user list", log.KVErr(err))
-						} else if len(lr.Results) < 1 {
+						} else if len(lr) < 1 {
 							return nil
 						}
-						data := make([]multiselectlist.SelectableItem[string], len(lr.Results))
+						data := make([]multiselectlist.SelectableItem[string], len(lr))
 						var sb strings.Builder
-						for i, u := range lr.Results {
+						for i, u := range lr {
 							sb.Reset()
 							if u.Admin {
 								sb.WriteString("(admin) ")
@@ -519,14 +512,14 @@ func set() action.Pair {
 				Provider: scaffoldcreate.NewMSLProvider(nil, scaffoldcreate.MSLOptions{
 					ListOptions: multiselectlist.Options{},
 					SetArgsInsertItems: func(currentItems []multiselectlist.SelectableItem[string]) (_ []multiselectlist.SelectableItem[string]) {
-						lr, err := connection.Client.ListGroups(types.QueryOptions{})
+						lr, err := client.Collect(types.QueryOptions{}, connection.Client.ListGroups, -1)
 						if err != nil {
 							clilog.Writer.Error("failed to get group list", log.KVErr(err))
-						} else if len(lr.Results) < 1 {
+						} else if len(lr) < 1 {
 							return nil
 						}
-						data := make([]multiselectlist.SelectableItem[string], len(lr.Results))
-						for i, g := range lr.Results {
+						data := make([]multiselectlist.SelectableItem[string], len(lr))
+						for i, g := range lr {
 							data[i] = &listitem.Generic{
 								ID_:        strconv.FormatInt(int64(g.ID), 10),
 								Name:       fmt.Sprintf("(%d) %s", g.ID, g.Name),
@@ -643,18 +636,16 @@ func set() action.Pair {
 			return sb.String(), "", nil
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:   "set",
-				Short: "set capabilities of users and groups",
-				Long:  "Supplant the current capabilities of each selected user and group by providing a new set of capabilities.",
-				Usage: "set " +
-					ft.MutuallyExclusive("--uids", "--gids") +
-					ft.Mandatory("--caps"),
-				Aliases: []string{"replace"},
-				Requirements: annotations.Requirements{
-					DeploymentHasCBAC: true,
-					UserIsAdmin:       true,
-				},
+			Use:   "set",
+			Short: "set capabilities of users and groups",
+			Long:  "Supplant the current capabilities of each selected user and group by providing a new set of capabilities.",
+			Usage: "set " +
+				ft.MutuallyExclusive("--uids", "--gids") +
+				ft.Mandatory("--caps"),
+			Aliases: []string{"replace"},
+			Requirements: annotations.Requirements{
+				DeploymentHasCBAC: true,
+				UserIsAdmin:       true,
 			},
 			IDIsSuccessMessage: true,
 		})

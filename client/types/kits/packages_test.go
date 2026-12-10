@@ -12,6 +12,7 @@ import (
 	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -329,10 +330,13 @@ func genRandomFile() (fout *os.File, err error) {
 	return
 }
 
+// genRandomBuff returns a packed resource holding random data.
 func genRandomBuff() (b []byte, err error) {
-	b = make([]byte, 32*1024)
-	_, err = rand.Read(b)
-	return
+	data := make([]byte, 32*1024)
+	if _, err = rand.Read(data); err != nil {
+		return
+	}
+	return json.Marshal(PackedResource{Data: data, ContentType: `application/octet-stream`})
 }
 
 func getReaderTestHash(rdr io.Reader) string {

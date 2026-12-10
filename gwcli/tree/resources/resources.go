@@ -21,6 +21,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/crewjam/rfc5424"
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -73,11 +74,11 @@ func list() action.Pair {
 	)
 	return scaffoldlist.NewListAction(short, long,
 		types.Resource{}, func(fs *pflag.FlagSet, param scaffoldlist.DataParameters) ([]types.Resource, error) {
-			resp, err := connection.Client.ListResources(param.QueryOptions)
+			resp, err := scaffold.CollectToLimit(param.QueryOptions, connection.Client.ListResources)
 			if err != nil {
 				return nil, err
 			}
-			return resp.Results, nil
+			return resp, nil
 		},
 		map[string]string{"Size": "SizeBytes"},
 		scaffoldlist.Options{
@@ -88,11 +89,9 @@ func list() action.Pair {
 				"Size",
 				"ContentType",
 			},
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ResourceRead},
-					XPermissions: []types.Capability{types.ResourceRead},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ResourceRead},
+				XPermissions: []types.Capability{types.ResourceRead},
 			},
 		})
 }
@@ -134,17 +133,15 @@ func download() action.Pair {
 			return []scaffold.Result{{Output: string(data), Success: true}}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage: fmt.Sprintf("%s %s %s", "download", ft.Optional("flags"), ft.Mandatory("resource ID")),
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					ft.Output.Register(fs)
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ResourceRead},
-					XPermissions: []types.Capability{types.ResourceRead},
-				},
+			Usage: fmt.Sprintf("%s %s %s", "download", ft.Optional("flags"), ft.Mandatory("resource ID")),
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				ft.Output.Register(fs)
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ResourceRead},
+				XPermissions: []types.Capability{types.ResourceRead},
 			},
 
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
@@ -180,11 +177,9 @@ func create() action.Pair {
 			}
 			// transmute to resource struct
 			data := types.Resource{
-				CommonFields: types.CommonFields{
-					Name:        cfg["name"].Provider.Get(),
-					Description: cfg["desc"].Provider.Get(),
-					Labels:      scaffoldcreate.GetLabelsFromField(cfg["labels"]),
-				},
+				Name:        cfg["name"].Provider.Get(),
+				Description: cfg["desc"].Provider.Get(),
+				Labels:      scaffoldcreate.GetLabelsFromField(cfg["labels"]),
 			}
 
 			resp, err := connection.Client.CreateResource(data)
@@ -197,11 +192,9 @@ func create() action.Pair {
 
 			return resp.ID, "", err
 		}, scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ResourceWrite},
-					XPermissions: []types.Capability{types.ResourceWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ResourceWrite},
+				XPermissions: []types.Capability{types.ResourceWrite},
 			},
 		})
 }
@@ -216,18 +209,16 @@ func delete() action.Pair {
 			return connection.Client.DeleteResource(id)
 		},
 		func(params scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[string], error) {
-			lr, err := connection.Client.ListResources(params.QueryOptions)
+			lr, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListResources)
 			if err != nil {
 				return nil, err
 			}
 
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		}, scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ResourceRead, types.ResourceWrite},
-					XPermissions: []types.Capability{types.ResourceWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ResourceRead, types.ResourceWrite},
+				XPermissions: []types.Capability{types.ResourceWrite},
 			},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 		})
@@ -243,11 +234,11 @@ func edit() action.Pair {
 			return connection.Client.GetResourceMetadata(id)
 		},
 		FetchSub: func() (items []types.Resource, err error) { // get all available resources
-			resp, err := connection.Client.ListResources(types.QueryOptions{})
+			resp, err := client.Collect(types.QueryOptions{}, connection.Client.ListResources, -1)
 			if err != nil {
 				return nil, err
 			}
-			return resp.Results, nil
+			return resp, nil
 		},
 		GetFieldSub: func(item types.Resource, fieldKey string) (value string, err error) {
 			switch fieldKey {
@@ -292,11 +283,9 @@ func edit() action.Pair {
 		},
 	},
 		scaffoldedit.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ResourceRead, types.ResourceWrite},
-					XPermissions: []types.Capability{types.ResourceRead, types.ResourceWrite},
-				},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ResourceRead, types.ResourceWrite},
+				XPermissions: []types.Capability{types.ResourceRead, types.ResourceWrite},
 			},
 		})
 }
@@ -308,11 +297,11 @@ func replace() action.Pair {
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
 			all, err := addtlFlags.GetBool(scaffold.FlagNameAllData)
 			clilog.GetFlag(err)
-			lr, err := connection.Client.ListResources(types.QueryOptions{All: all})
+			lr, err := client.Collect(types.QueryOptions{All: all}, connection.Client.ListResources, -1)
 			if err != nil {
 				return nil, err
 			}
-			return listitem.WrapAssets(lr.Results), nil
+			return listitem.WrapAssets(lr), nil
 		},
 		func(IDs []string, addtlFlags *pflag.FlagSet) (results []scaffold.Result, _ error) {
 			results = make([]scaffold.Result, len(IDs))
@@ -347,18 +336,16 @@ func replace() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use: "replace",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					ft.Path.Register(fs, "", "local file to replace the resource contents")
-					fs.Bool(scaffold.FlagNameAllData, false, scaffold.FlagUsageAllData)
-					return fs
-				},
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ResourceRead, types.ResourceWrite},
-					XPermissions: []types.Capability{types.ResourceWrite},
-				},
+			Use: "replace",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				ft.Path.Register(fs, "", "local file to replace the resource contents")
+				fs.Bool(scaffold.FlagNameAllData, false, scaffold.FlagUsageAllData)
+				return fs
+			},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ResourceRead, types.ResourceWrite},
+				XPermissions: []types.Capability{types.ResourceWrite},
 			},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				pth, err := fs.GetString(ft.Path.Name())

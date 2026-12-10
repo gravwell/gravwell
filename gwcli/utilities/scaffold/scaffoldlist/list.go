@@ -173,9 +173,10 @@ func NewListAction[dataStruct_t any](short, long string,
 		alias, hasAlias := columnAliases[dq]
 		if !hasAlias {
 			var found bool
-			// cloak CommonFields prefix
-			if alias, found = strings.CutPrefix(dq, "CommonFields."); !found {
-				alias, _ = strings.CutPrefix(dq, "AutomationCommonFields.")
+			// cloak the SearchSummary prefix (SearchInfo embeds it), then the CommonFields prefix
+			alias, _ = strings.CutPrefix(dq, "SearchSummary.")
+			if alias, found = strings.CutPrefix(alias, "CommonFields."); !found {
+				alias, _ = strings.CutPrefix(alias, "AutomationCommonFields.")
 			}
 		}
 

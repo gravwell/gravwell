@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
@@ -55,15 +56,13 @@ func NewNav() *cobra.Command {
 func listAction() action.Pair {
 	return scaffoldlist.NewListAction("list users", "Retrieves cursory information about every user in the system", types.User{},
 		func(fs *pflag.FlagSet, param scaffoldlist.DataParameters) ([]types.User, error) {
-			resp, err := connection.Client.ListUsers(param.QueryOptions)
-			return resp.Results, err
+			return scaffold.CollectToLimit(param.QueryOptions, connection.Client.ListUsers)
 		}, nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Requirements: annotations.Requirements{
-					IPermissions: []types.Capability{types.ListUsers},
-					XPermissions: []types.Capability{types.ListUsers},
-				}},
+			Requirements: annotations.Requirements{
+				IPermissions: []types.Capability{types.ListUsers},
+				XPermissions: []types.Capability{types.ListUsers},
+			},
 			DefaultColumns: []string{"ID", "Username", "Name", "Email", "Admin"},
 		},
 	)
@@ -150,7 +149,7 @@ func create() action.Pair {
 			return u.ID, "", nil
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{Requirements: annotations.Requirements{UserIsAdmin: true}},
+			Requirements: annotations.Requirements{UserIsAdmin: true},
 		})
 }
 
@@ -164,19 +163,19 @@ func delete() action.Pair {
 			return connection.Client.DeleteUser(id)
 		},
 		func(param scaffolddelete.DataParameters) ([]multiselectlist.SelectableItem[int32], error) {
-			lr, err := connection.Client.ListUsers(param.QueryOptions)
+			lr, err := scaffold.CollectToLimit(param.QueryOptions, connection.Client.ListUsers)
 			if err != nil {
 				return nil, err
 			}
-			var items = make([]multiselectlist.SelectableItem[int32], len(lr.Results))
-			for i, u := range lr.Results {
+			var items = make([]multiselectlist.SelectableItem[int32], len(lr))
+			for i, u := range lr {
 				items[i] = listitem.NewUserItem(u, false)
 			}
 
 			return items, nil
 		},
 		scaffolddelete.Options{
-			CommonOptions:     scaffold.CommonOptions{Requirements: annotations.Requirements{UserIsAdmin: true}},
+			Requirements:      annotations.Requirements{UserIsAdmin: true},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true}})
 }
 
@@ -187,6 +186,8 @@ func edit() action.Pair {
 				Required: true,
 				Title:    "Username",
 				Usage:    "unique username to assign",
+				// must not shadow the global --username (login) flag
+				FlagName: "new-username",
 				Order:    200,
 			},
 			"name": {
@@ -212,8 +213,7 @@ func edit() action.Pair {
 				return userCBAC.User, nil
 			},
 			FetchSub: func() (items []types.User, err error) {
-				resp, err := connection.Client.ListUsers(types.QueryOptions{})
-				return resp.Results, err
+				return client.Collect(types.QueryOptions{}, connection.Client.ListUsers, -1)
 			},
 			GetFieldSub: func(item types.User, fieldKey string) (value string, err error) {
 				switch fieldKey {
@@ -254,10 +254,8 @@ func edit() action.Pair {
 			},
 		},
 		scaffoldedit.Options{
-			CommonOptions: scaffold.CommonOptions{
-				// edits arbitrary users by ID; this is an admin-only operation
-				Requirements: annotations.Requirements{UserIsAdmin: true},
-			},
+			// edits arbitrary users by ID; this is an admin-only operation
+			Requirements: annotations.Requirements{UserIsAdmin: true},
 		},
 	)
 }
@@ -279,7 +277,6 @@ type session struct {
 	Origin      net.IP
 	LastHit     string // timestamp
 	TempSession bool
-	Synced      bool
 }
 
 var timeformats = []string{time.RFC3339, time.DateOnly}
@@ -331,7 +328,6 @@ func sessionsAction() action.Pair {
 					Origin:      rs.Origin,
 					LastHit:     rs.LastHit.Local().Format(time.RFC3339),
 					TempSession: rs.TempSession,
-					Synced:      rs.Synced,
 				}
 			}
 
@@ -339,22 +335,20 @@ func sessionsAction() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "sessions",
-				Usage:   "sessions " + ft.Optional("Flags") + " " + ft.VariadicArgs("UID", true),
-				Example: "sessions 1 8",
-				Aliases: []string{"session"},
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.String("since",
-						"",
-						"filter to records after a given time. Assumes local time if a timezone is not specified.\n"+
-							"Accepts the following timestamp formats:\n- "+strings.Join(timeformats, "\n- "))
-					return fs
-				},
-				// views sessions for arbitrary users by ID; this is an admin-only operation
-				Requirements: annotations.Requirements{UserIsAdmin: true},
+			Use:     "sessions",
+			Usage:   "sessions " + ft.Optional("Flags") + " " + ft.VariadicArgs("UID", true),
+			Example: "sessions 1 8",
+			Aliases: []string{"session"},
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.String("since",
+					"",
+					"filter to records after a given time. Assumes local time if a timezone is not specified.\n"+
+						"Accepts the following timestamp formats:\n- "+strings.Join(timeformats, "\n- "))
+				return fs
 			},
+			// views sessions for arbitrary users by ID; this is an admin-only operation
+			Requirements:   annotations.Requirements{UserIsAdmin: true},
 			DefaultColumns: []string{"SessionID", "Origin", "LastHit"},
 			ValidateArgs: func(fs *pflag.FlagSet) (invalid string, err error) {
 				// check for since override and set default if not
@@ -418,12 +412,12 @@ func lock() action.Pair {
 			"The user will be unable to log in until unlocked, and all existing sessions will be terminated.",
 		"account",
 		func(_ *pflag.FlagSet) ([]multiselectlist.SelectableItem[int32], error) {
-			ulr, err := connection.Client.ListUsers(types.QueryOptions{})
+			ulr, err := client.Collect(types.QueryOptions{}, connection.Client.ListUsers, -1)
 			if err != nil {
 				return nil, err
 			}
-			items := make([]multiselectlist.SelectableItem[int32], 0, len(ulr.Results))
-			for _, user := range ulr.Results {
+			items := make([]multiselectlist.SelectableItem[int32], 0, len(ulr))
+			for _, user := range ulr {
 				if user.ID == connection.CurrentUser().ID || user.Locked {
 					continue
 				}
@@ -444,10 +438,8 @@ func lock() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:          "lock",
-				Requirements: annotations.Requirements{UserIsAdmin: true},
-			},
+			Use:          "lock",
+			Requirements: annotations.Requirements{UserIsAdmin: true},
 			NoItemsError: func(fs *pflag.FlagSet) string { return "There are no unlocked accounts you can lock." },
 		})
 }
@@ -455,12 +447,12 @@ func lock() action.Pair {
 func unlock() action.Pair {
 	return scaffoldselect.NewSelectAction("unlock user accounts", "Unlock one or several user accounts.", "account",
 		func(_ *pflag.FlagSet) ([]multiselectlist.SelectableItem[int32], error) {
-			ulr, err := connection.Client.ListUsers(types.QueryOptions{})
+			ulr, err := client.Collect(types.QueryOptions{}, connection.Client.ListUsers, -1)
 			if err != nil {
 				return nil, err
 			}
-			items := make([]multiselectlist.SelectableItem[int32], 0, len(ulr.Results))
-			for _, user := range ulr.Results {
+			items := make([]multiselectlist.SelectableItem[int32], 0, len(ulr))
+			for _, user := range ulr {
 				if user.ID == connection.CurrentUser().ID || !user.Locked {
 					continue
 				}
@@ -481,10 +473,8 @@ func unlock() action.Pair {
 			return results, nil
 		},
 		scaffoldselect.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:          "unlock",
-				Requirements: annotations.Requirements{UserIsAdmin: true},
-			},
+			Use:          "unlock",
+			Requirements: annotations.Requirements{UserIsAdmin: true},
 			NoItemsError: func(fs *pflag.FlagSet) string { return "There are no locked accounts you can unlock." },
 		})
 }

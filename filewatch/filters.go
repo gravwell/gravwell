@@ -14,7 +14,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/gravwell/gravwell/v4/ingest/log"
 )
@@ -23,6 +26,12 @@ const (
 	backupSuffix     = ".backup"
 	RENAME_COUNT_MAX = 128
 )
+
+// fileIdLookup is how findFileId reads file IDs; tests swap it to delete files mid-scan.
+var fileIdLookup = getFileIdFromName
+
+// newFollower is how addFollower creates followers; tests swap it to fail one filter.
+var newFollower = NewFollower
 
 type filter struct {
 	FollowerEngineConfig
@@ -107,6 +116,24 @@ func (f *FilterManager) IsWatched(fpath string) bool {
 	return false
 }
 
+// fullyFollowed reports whether fpath matches a filter and every matching filter has a follower for it.
+func (f *FilterManager) fullyFollowed(fpath string) bool {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	dir, name := filepath.Dir(fpath), filepath.Base(fpath)
+	var matched bool
+	for _, v := range f.filters {
+		if v.loc != dir || !f.matchFile(v.mtchs, name) {
+			continue
+		}
+		if _, ok := f.followers[FileName{BaseName: v.bname, FilePath: fpath}]; !ok {
+			return false
+		}
+		matched = true
+	}
+	return matched
+}
+
 func (f *FilterManager) SetMaxFilesWatched(max int) {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
@@ -148,7 +175,7 @@ func (f *FilterManager) expungeOldFiles() error {
 			return errors.New("Could not find any suitable file to stop watching to add new file.")
 		}
 
-		f.logger.Info("expunging old log file", log.KV("path", oldest.FilePath), log.KV("state", *oldest.state))
+		f.logger.Info("expunging old log file", log.KV("path", oldest.FilePath), log.KV("state", atomic.LoadInt64(oldest.state)))
 		_, err := f.nolockRemoveFollower(oldest.FilePath, false)
 		if err != nil {
 			return err
@@ -222,7 +249,13 @@ func (f *FilterManager) nolockDumpStates() error {
 	if err := f.stateFout.Truncate(0); err != nil {
 		return err
 	}
-	if err := gob.NewEncoder(f.stateFout).Encode(f.states); err != nil {
+	// followers update their offsets concurrently, so encode a snapshot
+	snap := make(map[FileName]*int64, len(f.states))
+	for k, v := range f.states {
+		off := atomic.LoadInt64(v)
+		snap[k] = &off
+	}
+	if err := gob.NewEncoder(f.stateFout).Encode(snap); err != nil {
 		return err
 	}
 	return nil
@@ -239,30 +272,55 @@ func (f *FilterManager) AddFilter(bname, loc string, mtchs []string, lh handler,
 		mtchs:                mtchs,
 		lh:                   lh,
 	}
-	for i := range f.filters {
-		if fltr.Equal(f.filters[i]) {
-			return nil
-		}
+	if slices.ContainsFunc(f.filters, fltr.Equal) {
+		return nil
 	}
 	f.filters = append(f.filters, fltr)
 	return nil
 }
 
+// RemoveDirectory drops the filters watching path, closes the followers of
+// files in it, and forgets their states.
 func (f *FilterManager) RemoveDirectory(path string) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	return f.nolockRemoveDirectory(path, true)
+	return f.nolockRemoveDirectory(filepath.Clean(path), true)
 }
 
 func (f *FilterManager) nolockRemoveDirectory(path string, purgeState bool) (err error) {
+	// followers hold their filter's index, so map old indices to new ones (-1 if dropped)
+	remap := make([]int, len(f.filters))
+	kept := f.filters[:0]
+	for i, v := range f.filters {
+		if v.loc == path {
+			remap[i] = -1
+			continue
+		}
+		remap[i] = len(kept)
+		kept = append(kept, v)
+	}
+	clear(f.filters[len(kept):])
+	f.filters = kept
+
 	for k, v := range f.followers {
-		if k.BaseName == path {
-			delete(f.followers, k)
-			if purgeState {
-				delete(f.states, k)
+		id := v.FilterId()
+		inRange := id >= 0 && id < len(remap)
+		if filepath.Dir(k.FilePath) != path && (!inRange || remap[id] >= 0) {
+			if inRange {
+				v.filterId = remap[id]
 			}
-			if err = v.Close(); err != nil {
-				return
+			continue
+		}
+		delete(f.followers, k)
+		if lerr := v.Close(); lerr != nil {
+			err = appendErr(err, lerr)
+		}
+	}
+	if purgeState {
+		// includes states kept for expunged followers
+		for k := range f.states {
+			if filepath.Dir(k.FilePath) == path {
+				delete(f.states, k)
 			}
 		}
 	}
@@ -299,33 +357,26 @@ func (f *FilterManager) nolockRemoveFollower(fpath string, purgeState bool) (rem
 	return
 }
 
-// walk the directory looking for files, pull the file ID and check if it matches the current file ID
-func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p string, ok bool, err error) {
-	var lid FileId
-	//walk the the directory
-	err = filepath.Walk(base, func(fpath string, fi os.FileInfo, lerr error) (rerr error) {
-		if lerr != nil || fi == nil || ok || !fi.Mode().IsRegular() {
-			//is fi is nil then the file isn't there and we can continue
-			return
+// list the base directory looking for files, pull the file ID and check if it matches the current file ID
+func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p string, ok bool) {
+	ents, err := os.ReadDir(base)
+	if err != nil {
+		return // as with filepath.Walk, an unlistable base (e.g. a deleted subdirectory) is just not found
+	}
+	for _, ent := range ents {
+		if !ent.Type().IsRegular() || !f.matchFile(mtchs, ent.Name()) {
+			continue
 		}
-
-		if filepath.Dir(fpath) != base {
-			return
+		fpath := filepath.Join(base, ent.Name())
+		// a file can vanish or be locked between the listing and here; skip it rather than abort the lookup
+		lid, lerr := fileIdLookup(fpath)
+		if lerr != nil {
+			continue
 		}
-
-		//check if the file matches any filters
-		if f.matchFile(mtchs, filepath.Base(fpath)) {
-			//matches the filter, see if it matches the ID
-			if lid, rerr = getFileIdFromName(fpath); rerr != nil {
-				return
-			}
-			if lid == id {
-				p = fpath
-				ok = true
-			}
+		if lid == id {
+			return fpath, true
 		}
-		return
-	})
+	}
 	return
 }
 
@@ -335,11 +386,6 @@ func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p st
 // if a match is found, we check if it matches the current filter, if not, we delete the follower
 // if it does, we update the name and leave.  If no match is found, we delete the follower
 func (f *FilterManager) RenameFollower(fpath string) error {
-	//get file path and base name
-	stid := FileName{
-		FilePath: fpath,
-	}
-
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
 
@@ -358,22 +404,19 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 	//check filters and their base locations to see if the file showed up anywhere else
 	var found bool
 	for i, v := range f.filters {
-		//check if we have an active follower
-		stid.BaseName = v.bname
+		//check if we have an active follower; build the key per filter, a
+		//rename below must not change the key the next filter looks up
+		stid := FileName{
+			BaseName: v.bname,
+			FilePath: fpath,
+		}
 		flw, ok := f.followers[stid]
 		if !ok {
 			continue
 		}
 
 		//check base directory and pattern match
-		p, ok, err := f.findFileId(v.loc, v.mtchs, id)
-		if err != nil {
-			flw.Close()
-			delete(f.states, stid)
-			delete(f.followers, stid)
-			continue
-		}
-		if ok {
+		if p, ok := f.findFileId(v.loc, v.mtchs, id); ok {
 			found = true
 			//we found it, make sure its not the same damn file name
 			if p == fpath {
@@ -408,16 +451,26 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 				//just update the names
 				delete(f.followers, stid)
 
-				flw.FileName = stid
 				st, ok := f.states[stid]
 				delete(f.states, stid)
 				if !ok {
 					flw.Close()
 					return errors.New("failed to find state on rename")
 				}
-				stid.FilePath = p
-				f.states[stid] = st
-				f.followers[stid] = flw
+				nid := FileName{
+					BaseName: v.bname,
+					FilePath: p,
+				}
+				//the file may have been renamed over one we were already following
+				replaced := f.followers[nid]
+				flw.setFileName(nid)
+				f.states[nid] = st
+				f.followers[nid] = flw
+				if replaced != nil && replaced != flw {
+					if err := replaced.Close(); err != nil {
+						return err
+					}
+				}
 				//return nil
 			}
 		}
@@ -440,7 +493,6 @@ func (f *FilterManager) NewFollower(fpath string) (bool, error) {
 // addFollower gets a new follower, adds it to our list, and launches its routine
 // the caller MUST hold the lock
 func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
-	f.expungeOldFiles()
 	stid := FileName{
 		BaseName: fcfg.BaseName,
 		FilePath: fcfg.FilePath,
@@ -457,12 +509,21 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 			if err := flw.Close(); err != nil {
 				return err
 			}
+			//a different file now sits at this path; the old file's offset
+			//doesn't apply, but a state carried in by a rename does
+			if fcfg.State == flw.state {
+				fcfg.State = new(int64)
+			}
 		} else {
 			//already watching this file, don't re-add
 			return nil
 		}
 	}
-	fl, err := NewFollower(fcfg)
+	// make room before opening: at the fd or inotify limit, NewFollower needs what eviction frees
+	if err := f.expungeOldFiles(); err != nil {
+		f.logger.Warn("failed to stop following old file", log.KVErr(err))
+	}
+	fl, err := newFollower(fcfg)
 	if err != nil {
 		return err
 	}
@@ -472,7 +533,7 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 	}
 	var state int64
 	if fcfg.State != nil {
-		state = *fcfg.State
+		state = atomic.LoadInt64(fcfg.State)
 	}
 	f.logger.Info("following new file",
 		log.KV("path", fcfg.FilePath),
@@ -484,6 +545,8 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 		return err
 	}
 	f.followers[stid] = fl
+	// re-register the state; replacing an old follower above deleted it
+	f.states[stid] = fcfg.State
 	return nil
 }
 
@@ -507,7 +570,8 @@ func (f *FilterManager) addSeekInfo(bname, fpath string) *int64 {
 	return si
 }
 
-// actually kick off the file follower
+// launchFollowers starts a follower for each filter that matches fpath. A filter that fails
+// doesn't stop the rest; ok reports whether any follower started, err joins the failures.
 func (f *FilterManager) launchFollowers(fpath string, deleteState bool) (ok bool, err error) {
 	//get ID
 	id, err := getFileIdFromName(fpath)
@@ -527,6 +591,7 @@ func (f *FilterManager) launchFollowers(fpath string, deleteState bool) (ok bool
 	fname := filepath.Base(fpath)
 	fdir := filepath.Dir(fpath)
 	var si *int64
+	var errs []error
 
 	//swing through all filters and launch a follower for each one that matches
 FILTER_LOOP:
@@ -565,38 +630,30 @@ FILTER_LOOP:
 			Handler:              v.lh,
 		}
 		if err := f.addFollower(fcfg); err != nil {
-			return false, err
+			errs = append(errs, fmt.Errorf("filter %s: %w", v.bname, err))
+			continue
 		}
 		ok = true
 	}
-	return
+	return ok, errors.Join(errs...)
 }
 
-// checkState will grab a watched file and look it up in the state tracker
+// checkState looks up a watched file in the state tracker for the filter with base name bname.
 // if the file is not known to the state tracker we assume it is new and return that it has work
 // if it IS in the state tracker, we check if it is larger than what we logged or smaller.
 // any value other than what is currently in the state tracker indicates that this file needs some work
-func (f *FilterManager) checkState(wf watchedFile) (si *int64, hasWork bool, err error) {
-	//get base dir
-	fname := filepath.Base(wf.pth)
-	fdir := filepath.Dir(wf.pth)
-	//swing through all filters and for each follower that matches, check if the file has work to be done
-	for _, v := range f.filters {
-		//check base directory and pattern match
-		if v.loc != fdir || !f.matchFile(v.mtchs, fname) {
-			continue
-		}
-		//see if we have state information for this file
-		if si = f.seekInfo(v.bname, wf.pth); si == nil {
-			//no state information, if the size is > 0, go ahead and declare that there is work to do
-			if wf.size > 0 {
-				hasWork = true
-				si = f.addSeekInfo(v.bname, wf.pth)
-			}
-		} else if *si < wf.size {
-			//we have a state, check if there is new data
+// The caller MUST hold the lock
+func (f *FilterManager) checkState(bname string, wf watchedFile) (si *int64, hasWork bool) {
+	//see if we have state information for this file
+	if si = f.seekInfo(bname, wf.pth); si == nil {
+		//no state information, if the size is > 0, go ahead and declare that there is work to do
+		if wf.size > 0 {
 			hasWork = true
+			si = f.addSeekInfo(bname, wf.pth)
 		}
+	} else if atomic.LoadInt64(si) < wf.size {
+		//we have a state, check if there is new data
+		hasWork = true
 	}
 	return
 }
@@ -630,10 +687,17 @@ func (f *FilterManager) checkRename(fpath string, id FileId) (isRename bool, err
 					delete(f.states, k)
 					delete(f.followers, k)
 					k.FilePath = fpath
-					v.FilePath = fpath
+					//the file may have been renamed over one we were already following
+					replaced := f.followers[k]
+					v.setFileName(k)
 					f.states[k] = v.state
 					f.followers[k] = v
 					isRename = true
+					if replaced != nil && replaced != v {
+						if err = replaced.Close(); err != nil {
+							return
+						}
+					}
 				}
 			} else {
 				removeFollower = true
@@ -696,18 +760,15 @@ func (f *FilterManager) CatchupFile(wf watchedFile, qc chan os.Signal) (bool, er
 	//get base dir
 	fname := filepath.Base(wf.pth)
 	fdir := filepath.Dir(wf.pth)
-	var si *int64
 
 	//swing through all filters and spin up a follower then synchronously process outstanding data
 	for i, v := range f.filters {
-		var hasWork bool
 		//check base directory and pattern match
 		if v.loc != fdir || !f.matchFile(v.mtchs, fname) {
 			continue
 		}
-		if si, hasWork, err = f.checkState(wf); err != nil {
-			return false, err
-		} else if !hasWork {
+		si, hasWork := f.checkState(v.bname, wf)
+		if !hasWork {
 			continue // no work to do
 		}
 		//this file needs to be caught up
@@ -745,27 +806,60 @@ func (f *FilterManager) catchupFollower(fcfg FollowerConfig, qc chan os.Signal) 
 func (f *FilterManager) LoadFile(fpath string) (bool, error) {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	var ok bool
-	var err error
-	if ok, err = f.launchFollowers(fpath, false); err != nil {
-		return false, err
-	}
-	return ok, nil
+	return f.launchFollowers(fpath, false)
 }
 
+// LoadFileList follows the newest listed files (the list is oldest first) until there are
+// Max-Files-Watched followers. A file that can't be followed is logged and skipped, and an older file takes its slot.
 func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	if len(lst) > f.maxFilesWatched {
-		lst = lst[0:f.maxFilesWatched]
-	}
-	for _, wf := range lst {
-		var err error
-		if _, err = f.launchFollowers(wf.pth, false); err != nil {
-			return err
+	var failed, tried int
+	var started []*follower // newest first
+	for _, wf := range slices.Backward(lst) {
+		n := f.matchCount(wf.pth)
+		if n == 0 {
+			continue
+		}
+		if f.maxFilesWatched > 0 && len(f.followers)+n > f.maxFilesWatched {
+			if len(f.followers) >= f.maxFilesWatched {
+				break
+			}
+			continue // matches more filters than there are free slots; an older file may fit
+		}
+		tried++
+		if _, err := f.launchFollowers(wf.pth, false); err != nil {
+			f.logger.Error("failed to follow file", log.KV("path", wf.pth), log.KVErr(err))
+			failed++
+		}
+		for _, v := range f.filters {
+			if fl, ok := f.followers[FileName{BaseName: v.bname, FilePath: wf.pth}]; ok {
+				started = append(started, fl)
+			}
 		}
 	}
+	// eviction drops the longest idle follower, so make older files look idle longer, as if started oldest first;
+	// the spread stays under maxIdleDataTime so partial lines aren't flushed early
+	now, step := time.Now(), min(time.Millisecond, maxIdleDataTime/time.Duration(2*len(started)+1))
+	for i, fl := range started {
+		fl.setLastAct(now.Add(-time.Duration(i) * step))
+	}
+	if failed > 0 {
+		f.logger.Warn("some files could not be followed at startup; they are retried on their next write",
+			log.KV("failed", failed), log.KV("total", tried))
+	}
 	return nil
+}
+
+// matchCount returns how many filters match fpath, which is how many followers it gets.
+func (f *FilterManager) matchCount(fpath string) (n int) {
+	dir, name := filepath.Dir(fpath), filepath.Base(fpath)
+	for _, v := range f.filters {
+		if v.loc == dir && f.matchFile(v.mtchs, name) {
+			n++
+		}
+	}
+	return
 }
 
 func appendErr(err, nerr error) error {
