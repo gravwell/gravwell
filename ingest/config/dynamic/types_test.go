@@ -289,16 +289,22 @@ func TestTypeString(t *testing.T) {
 
 // TestStringControlChars documents that a control character cannot be carried in a config.
 func TestStringControlChars(t *testing.T) {
-	// backticks pass raw bytes straight through, so a lone control char survives
-	if got := parseBack(t, emit(t, Variable{Name: `Str`, Type: typeString, Value: "a\x01b"})).Str; got[0] != "a\x01b" {
-		t.Errorf("control char via backticks round tripped to %q", got)
+	// tab, newline and carriage return are carried through
+	for _, ok := range []string{"a\tb", "a\nb", "a\rb"} {
+		if got := parseBack(t, emit(t, Variable{Name: `Str`, Type: typeString, Value: ok})).Str; got[0] != ok {
+			t.Errorf("%q round tripped to %q", ok, got)
+		}
 	}
-	// but once the value forces the quoted path there is no escape for it
-	err := (Variable{Name: `Str`, Type: typeString, Value: "a`b\x01c"}).emitIniLine(&strings.Builder{}, ``)
-	if err == nil {
-		t.Fatal("expected an error for a control char on the quoted path")
-	} else if !errors.Is(err, ErrUnrepresentable) {
-		t.Errorf("error does not wrap ErrUnrepresentable: %v", err)
+	// every other control character, NUL and invalid UTF-8 are refused on either path.
+	// gcfg will not read a NUL or invalid UTF-8 back, so rendering one would be a check
+	// that passes what every ingester then rejects.
+	for _, bad := range []string{"a\x01b", "a\x00b", "a\x7fb", "a`b\x01c", "a\xffb"} {
+		err := (Variable{Name: `Str`, Type: typeString, Value: bad}).emitIniLine(&strings.Builder{}, ``)
+		if err == nil {
+			t.Errorf("%q rendered", bad)
+		} else if !errors.Is(err, ErrUnrepresentable) {
+			t.Errorf("%q: error does not wrap ErrUnrepresentable: %v", bad, err)
+		}
 	}
 }
 
@@ -392,3 +398,23 @@ func TestUnsupportedTypes(t *testing.T) {
 
 // reflectTypeOf keeps the type table above readable.
 func reflectTypeOf(v any) reflect.Type { return reflect.TypeOf(v) }
+
+// TestNamesMustBeINIIdentifiers covers kinds and variable names, which are written into a
+// config file unquoted.  One carrying a newline or a bracket would write a key or a
+// section nobody declared.
+func TestNamesMustBeINIIdentifiers(t *testing.T) {
+	for _, good := range []string{`Tag-Name`, `Client_Id`, `_x`, `a1`} {
+		if err := (Variable{Name: good, Type: typeString, Value: `v`}).Validate(); err != nil {
+			t.Errorf("%q refused: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"Tag-Name=x\n[Global]\nIngest-Secret", `a b`, `[x]`, `a=b`, `1st`, `-x`, `a"b`, `a;b`} {
+		if err := (Variable{Name: bad, Type: typeString, Value: `v`}).Validate(); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("variable %q: expected %v, got %v", bad, ErrInvalidName, err)
+		}
+		rd := RunnerDefinition{Kind: bad, Name: `n`, UUID: uuid.New()}
+		if _, err := rd.INI(); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("kind %q: expected %v, got %v", bad, ErrInvalidName, err)
+		}
+	}
+}

@@ -124,6 +124,11 @@ func (c *Config) Verify() (err error) {
 		}
 		switch uri.Scheme {
 		case `http`, `https`:
+		case `ws`, `wss`:
+			// the connection is a websocket, so an operator following the advice to use
+			// wss:// writes exactly that.  The dialer is handed the http form and derives
+			// the websocket one itself.
+			uri.Scheme = map[string]string{`ws`: `http`, `wss`: `https`}[uri.Scheme]
 		case ``:
 			uri.Scheme = `http` // set http if no scheme
 		default:

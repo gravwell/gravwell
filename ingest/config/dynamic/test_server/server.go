@@ -31,7 +31,12 @@ var authRateWindow = 100 * time.Millisecond
 // protocol, and the parts of it that matter most, pushing a configuration to the
 // ingesters it is meant for, are reachable only from inside.  A caller that only wants to
 // serve can ignore it.
-func NewServer(store *Store, secret string, lgr *log.Logger) (h http.Handler, api *server.API, err error) {
+//
+// trustedProxies are the reverse proxies or tunnels in front of the server whose
+// forwarding headers the authentication throttle may believe.  None by default: the
+// server binds to loopback, so trusting loopback would make every client a trusted proxy
+// and let any of them choose its own throttle key with an X-Forwarded-For header.
+func NewServer(store *Store, secret string, lgr *log.Logger, trustedProxies ...string) (h http.Handler, api *server.API, err error) {
 	if lgr == nil {
 		lgr = log.NewDiscardLogger()
 	}
@@ -51,9 +56,9 @@ func NewServer(store *Store, secret string, lgr *log.Logger) (h http.Handler, ap
 		// worked on, so the throttle is loosened rather than left at the production
 		// default of one attempt per second
 		AuthRateWindow: authRateWindow,
-		// a test server usually sits behind nothing, but it is common enough to run one
-		// behind a tunnel or a reverse proxy on a dev box
-		TrustedProxies: []string{`127.0.0.0/8`, `::1`},
+		// a test server usually sits behind nothing; one behind a tunnel or a reverse
+		// proxy on a dev box names it with -trusted-proxies
+		TrustedProxies: trustedProxies,
 	}); err != nil {
 		return nil, nil, fmt.Errorf("failed to build the RPC server %w", err)
 	}
