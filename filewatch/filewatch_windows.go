@@ -56,11 +56,9 @@ func (wm *WatchManager) SetCloseInactive(d time.Duration) {
 	wm.fman.SetCloseInactive(d)
 }
 
-// houseTicker drives launchPending and CloseInactive when either option is on
+// houseTicker drives launchPending, PruneDeleted and CloseInactive. Pruning runs even with both options off, so a
+// follower of a deleted file can't keep its name looking followed for long
 func (wm *WatchManager) houseTicker() (<-chan time.Time, func()) {
-	if wm.newFileDelay <= 0 && wm.closeInactive <= 0 {
-		return nil, func() {}
-	}
 	hk := time.NewTicker(time.Second)
 	return hk.C, hk.Stop
 }
@@ -134,24 +132,47 @@ func (wm *WatchManager) launchPending() {
 		if time.Since(pf.since) < wm.newFileDelay {
 			continue
 		}
+		//events can lag the disk: if the file moved or was deleted, its Rename or Remove event settles the entry
 		fi, err := os.Stat(p)
+		if err == nil && pf.err == nil {
+			if id, lerr := getFileIdFromName(p); lerr != nil {
+				err = lerr
+			} else if id != pf.id {
+				//another file took the name, which Server 2016 reports with a Write alone: settle the old one as
+				//renamed, and hold the new one back unless we already follow it under another name
+				wm.pendingRenamed(p)
+				if !wm.fman.KnownID(id) {
+					wm.pending[p] = pendingFile{since: time.Now(), id: id}
+				}
+				continue
+			}
+		}
 		if err != nil {
-			delete(wm.pending, p) //short lived file, never opened
+			if time.Since(pf.since) > wm.newFileDelay+time.Minute {
+				delete(wm.pending, p) //its event never came
+			}
 			continue
 		} else if fi.Size() == 0 {
 			continue
 		}
 		delete(wm.pending, p)
-		//events can lag the disk: the file may have moved on and another taken its name, that one has its own Create
-		if pf.err == nil {
-			if id, err := getFileIdFromName(p); err != nil || id != pf.id {
-				continue
-			}
-		}
 		if ok, err := wm.watchNewFile(p); err != nil {
 			wm.logger.Error("failed to watch new file", log.KV("path", p), log.KVErr(err))
 		} else if ok {
 			wm.logger.Info("watching new file", log.KV("path", p))
 		}
 	}
+}
+
+// removedFile handles a Remove event. Events can lag the disk, and Server 2016 reports a rename over an existing
+// file as a Remove of the old name with no Rename, so check what became of the file first
+func (wm *WatchManager) removedFile(name string) (bool, error) {
+	switch wm.fman.RemovalOf(name) {
+	case removalStale:
+		wm.fman.ForgetClosedAt(name)
+		return false, nil
+	case removalMoved:
+		return false, wm.renameWatchedFile(name)
+	}
+	return wm.deleteWatchedFile(name)
 }

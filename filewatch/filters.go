@@ -423,10 +423,7 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 		}
 
 		//check base directory and pattern match
-		p, ok := f.findFileId(v.loc, v.mtchs, id)
-		if !ok {
-			p, ok = f.refindFileId(v.loc, v.mtchs, id)
-		}
+		p, ok := f.renameLookup(v.loc, v.mtchs, id)
 		if ok {
 			found = true
 			//we found it, make sure its not the same damn file name
@@ -658,6 +655,7 @@ FILTER_LOOP:
 		}
 		if err := f.addFollower(fcfg); err != nil {
 			if ignoreMissing(err) {
+				f.dropUnusedState(FileName{BaseName: v.bname, FilePath: fpath}, si)
 				break //the file is gone, the other filters would fail too
 			}
 			errs = append(errs, fmt.Errorf("filter %s: %w", v.bname, err))

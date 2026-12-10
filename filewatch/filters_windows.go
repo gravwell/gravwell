@@ -25,6 +25,7 @@ import (
 const (
 	findIdTries    = 3
 	findIdRetryGap = 5 * time.Millisecond
+	drainIdleTries = 5 //seconds a drain waits for a writer still flushing its old handle
 )
 
 // fmPlatform is the FilterManager state for Close-Inactive and rotation tracking
@@ -63,6 +64,70 @@ func ignoreMissing(err error) bool {
 // wantIDFor makes addFollower check the opened handle is still the file we looked up
 func wantIDFor(id FileId) *FileId {
 	return &id
+}
+
+// dropUnusedState forgets the empty state made for a file that vanished before we could open it, so short lived
+// files don't pile up in the state file. Caller MUST HOLD THE LOCK
+func (f *FilterManager) dropUnusedState(k FileName, si *int64) {
+	if _, ok := f.followers[k]; !ok && f.states[k] == si && atomic.LoadInt64(si) == 0 {
+		delete(f.states, k)
+	}
+}
+
+// removal says what a Remove event for a followed or closed path means
+type removal int
+
+const (
+	removalGone  removal = iota //the file is gone, stop following it
+	removalMoved                //still in the directory under another name; Server 2016 renames over a file this way
+	removalStale                //the file we follow is still at this path, the event is for one that left earlier
+)
+
+// RemovalOf reads the directory, without opening any file, to tell what a Remove event for fpath means
+func (f *FilterManager) RemovalOf(fpath string) removal {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	ids := map[FileId]bool{}
+	for _, v := range f.filters {
+		if flw, ok := f.followers[FileName{BaseName: v.bname, FilePath: fpath}]; ok && !flw.Deleted() {
+			ids[flw.FileId()] = true //a follower whose file went delete pending is gone already
+		}
+	}
+	for _, cf := range f.closedByPath[fpath] {
+		ids[cf.id] = true
+	}
+	if len(ids) == 0 {
+		return removalGone //nothing of ours was here, don't even list the directory
+	}
+	for try := 0; try < findIdTries; try++ {
+		if try > 0 {
+			time.Sleep(findIdRetryGap)
+		}
+		ents, partial, err := dirIds(filepath.Dir(fpath))
+		if err != nil {
+			return removalGone
+		}
+		r := removalGone
+		for _, e := range ents {
+			if !ids[e.id] || !e.regular {
+				continue
+			} else if e.name == filepath.Base(fpath) {
+				return removalStale
+			}
+			r = removalMoved
+		}
+		if r != removalGone || !partial {
+			return r //a listing read in pieces can miss a file moving during it, so only then list again
+		}
+	}
+	return removalGone
+}
+
+// ForgetClosedAt forgets closed files that left fpath, keeping any still there
+func (f *FilterManager) ForgetClosedAt(fpath string) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	f.forgetClosedAt(fpath)
 }
 
 // KnownID reports whether a file is followed or was closed by Close-Inactive, under any name
@@ -118,8 +183,8 @@ func (f *FilterManager) CloseInactive() {
 		f.closedByPath = map[string][]*closedFile{}
 	}
 	for k, flw := range f.followers {
-		if flw.Deleted() || flw.IdleDuration() < f.closeInactive {
-			continue //PruneDeleted handles deleted files
+		if flw.Deleted() || flw.IdleDuration() < f.closeInactive || !flw.claimForClose() {
+			continue //PruneDeleted handles deleted files, a busy one is closed next time
 		}
 		if st, ok := f.states[k]; ok {
 			cf := &closedFile{key: k, id: flw.FileId(), state: st, seen: k.FilePath}
@@ -206,8 +271,12 @@ func (f *FilterManager) forgetClosed(cf *closedFile) {
 // forgetClosedAt forgets closed files last seen at fpath, which was just deleted. A rescan may have already moved
 // another closed file here, so a record whose file is at fpath now is kept. Caller MUST HOLD THE LOCK
 func (f *FilterManager) forgetClosedAt(fpath string) {
+	recs := f.closedAt(fpath)
+	if len(recs) == 0 {
+		return //don't touch a name we never followed, even to read its ID
+	}
 	cur, err := getFileIdFromName(fpath)
-	for _, cf := range f.closedAt(fpath) {
+	for _, cf := range recs {
 		if err != nil || cur != cf.id {
 			f.forgetClosed(cf)
 		}
@@ -257,9 +326,9 @@ func (f *FilterManager) drainRenamedClosed(fpath string) {
 		var p string
 		var found bool
 		if flt != nil {
-			p, found = findIdInDir(flt.loc, cf.id)
+			p, found = f.findIdInDir(flt.loc, cf.id)
 		}
-		if found && f.wanted(p) {
+		if found && flt.loc == filepath.Dir(p) && f.matchFile(flt.mtchs, filepath.Base(p)) { //this record's filter
 			f.moveClosed(cf, p) //the create event for the new name resumes it
 			continue
 		}
@@ -282,7 +351,7 @@ func (f *FilterManager) DrainRenamedPending(fpath string, id FileId) {
 		if v.loc != fdir || !f.matchFile(v.mtchs, fname) {
 			continue
 		}
-		if p, found := findIdInDir(v.loc, id); found && !f.wanted(p) {
+		if p, found := f.findIdInDir(v.loc, id); found && !f.matchFile(v.mtchs, filepath.Base(p)) {
 			jobs = append(jobs, newDrainJob(v, i, p, fpath, new(int64)))
 		} //a wanted new name gets its own create event
 	}
@@ -322,44 +391,80 @@ func readRest(lg ingest.IngestLogger, j drainJob) {
 		lg.Warn("failed to open rotated file", log.KV("path", p), log.KVErr(err))
 		return
 	}
-	if _, err = fl.Sync(nil); err != nil {
+	//nothing more is coming under a followed name, so take a last partial line too, once the writer has gone quiet
+	for try := 0; err == nil && try < drainIdleTries; try++ {
+		if err = fl.processLines(false, false, false); err == nil && time.Since(fl.lastFileModTime()) < maxIdleCloseTime {
+			time.Sleep(maxIdleCloseTime)
+			continue
+		}
+		break
+	}
+	if err == nil {
+		err = fl.processLines(false, true, false)
+	}
+	if err != nil {
 		lg.Warn("failed to read rotated file", log.KV("path", p), log.KVErr(err))
 	}
 	fl.Close()
 	lg.Info("read the rest of a rotated file", log.KV("path", p), log.KV("was", j.was))
 }
 
-// refindFileId retries a rename lookup that missed. Caller MUST HOLD THE LOCK
-func (f *FilterManager) refindFileId(dir string, mtchs []string, id FileId) (string, bool) {
-	p, ok := findIdInDir(dir, id)
-	if !ok || !f.matchFile(mtchs, filepath.Base(p)) {
-		return "", false //gone, or renamed to a name this filter doesn't want
-	}
-	return p, true
+// renameLookup finds a renamed file among the names this filter matches. Caller MUST HOLD THE LOCK
+func (f *FilterManager) renameLookup(dir string, mtchs []string, id FileId) (string, bool) {
+	return f.lookupId(dir, mtchs, id)
 }
 
-// findIdInDir looks for a file with the given ID in dir under any name. A listing taken mid-rotation can miss a
-// file that is renamed again before we read its ID, so a miss lists the directory again.
-func findIdInDir(dir string, id FileId) (string, bool) {
+// findIdInDir looks for a file with the given ID in dir under any name. Caller MUST HOLD THE LOCK
+func (f *FilterManager) findIdInDir(dir string, id FileId) (string, bool) {
+	return f.lookupId(dir, nil, id)
+}
+
+// lookupId lists dir once, and again only if that listing went stale while we read it, as it can mid-rotation
+func (f *FilterManager) lookupId(dir string, mtchs []string, id FileId) (string, bool) {
 	for try := 0; try < findIdTries; try++ {
 		if try > 0 {
 			time.Sleep(findIdRetryGap)
 		}
-		ents, err := os.ReadDir(dir)
-		if err != nil {
-			return "", false
-		}
-		for _, ent := range ents {
-			if !ent.Type().IsRegular() {
-				continue
-			}
-			p := filepath.Join(dir, ent.Name())
-			if lid, err := getFileIdFromName(p); err == nil && lid == id {
-				return p, true
-			}
+		p, ok, stale := f.scanDir(dir, mtchs, id)
+		if ok || !stale {
+			return p, ok
 		}
 	}
 	return "", false
+}
+
+// dirIds lists a directory with file IDs; tests swap it to change the directory mid-lookup
+var dirIds = listDirIds
+
+// scanDir looks for id among dir's regular files that match mtchs (all if nil), opening none of them. stale reports
+// a listing that may have missed a moving file: one read in pieces, or a followed name now holding another file
+func (f *FilterManager) scanDir(dir string, mtchs []string, id FileId) (p string, ok, stale bool) {
+	ents, partial, err := dirIds(dir)
+	if err != nil {
+		return
+	}
+	stale = partial
+	for _, e := range ents {
+		if !e.regular || (mtchs != nil && !f.matchFile(mtchs, e.name)) {
+			continue
+		}
+		fp := filepath.Join(dir, e.name)
+		if e.id == id {
+			return fp, true, false
+		}
+		stale = stale || f.followedAsOther(fp, e.id)
+	}
+	return
+}
+
+// followedAsOther reports whether a follower is keyed at fpath for a file other than id. Caller MUST HOLD THE LOCK
+func (f *FilterManager) followedAsOther(fpath string, id FileId) bool {
+	for _, v := range f.filters {
+		if flw, ok := f.followers[FileName{BaseName: v.bname, FilePath: fpath}]; ok && flw.FileId() != id {
+			return true
+		}
+	}
+	return false
 }
 
 // PruneDeleted drops followers whose file was deleted while we held it, in case its Remove event never arrives

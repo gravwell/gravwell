@@ -24,3 +24,6 @@ func (wm *WatchManager) deferNewFile(string) bool                { return false 
 func (wm *WatchManager) isPending(string) bool                   { return false }
 func (wm *WatchManager) dropPending(string)                      {}
 func (wm *WatchManager) pendingRenamed(string)                   {}
+
+// removedFile stops following a removed file
+func (wm *WatchManager) removedFile(name string) (bool, error) { return wm.deleteWatchedFile(name) }

@@ -204,15 +204,142 @@ func TestPruneDeleted(t *testing.T) {
 	appendNamed(t, pth, "g", 3)
 	waitWithin(t, 5*time.Second, "lines", func() bool { return lh.count() == 3 })
 	w.fman.mtx.Lock()
+	var flws []*follower
 	for _, flw := range w.fman.followers {
 		flw.deleted.Store(true) //what the routine does when it sees DeletePending on windows
+		flws = append(flws, flw)
 	}
 	w.fman.mtx.Unlock()
 	w.fman.PruneDeleted()
+	for _, flw := range flws {
+		flw.lnr.Close() //and the routine closes its reader, Close leaves that to it
+	}
 	w.fman.mtx.Lock()
 	st := w.fman.seekInfo(bName, pth)
 	w.fman.mtx.Unlock()
 	if n := w.Followers(); n != 0 || st != nil {
 		t.Fatalf("got %d followers and state %v after prune, want none", n, st)
 	}
+}
+
+func TestStatEntry(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.log")
+	appendNamed(t, p, "x", 10)
+	for _, name := range []string{p, dir} {
+		want, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := statEntry(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.IsDir() != want.IsDir() || got.Name() != want.Name() || (!got.IsDir() && got.Size() != want.Size()) ||
+			!got.ModTime().Equal(want.ModTime()) {
+			t.Fatalf("%s: got dir=%v size=%d mod=%v, want dir=%v size=%d mod=%v", name, got.IsDir(), got.Size(),
+				got.ModTime(), want.IsDir(), want.Size(), want.ModTime())
+		}
+	}
+	if _, err := statEntry(filepath.Join(dir, "missing.log")); !os.IsNotExist(err) {
+		t.Fatalf("missing file: got %v, want not exist", err)
+	}
+}
+
+func TestListDirIds(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	//long names so the listing takes more than one read
+	want := map[string]FileId{}
+	for i := 0; i < 600; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("%s-%04d.log", strings.Repeat("n", 100), i))
+		if err := os.WriteFile(p, nil, 0640); err != nil {
+			t.Fatal(err)
+		}
+		id, err := getFileIdFromName(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[filepath.Base(p)] = id
+	}
+	ents, partial, err := listDirIds(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !partial {
+		t.Fatal("a listing this long should take more than one read")
+	}
+	var files int
+	for _, e := range ents {
+		if e.name == "sub" {
+			if e.regular {
+				t.Fatal("directory listed as a regular file")
+			}
+			continue
+		}
+		files++
+		if id, ok := want[e.name]; !ok || id != e.id || !e.regular {
+			t.Fatalf("%s: id %v regular %v, want %v", e.name, e.id, e.regular, id)
+		}
+	}
+	if files != len(want) {
+		t.Fatalf("listed %d files, want %d", files, len(want))
+	}
+}
+
+// TestNoTouchOnUnwantedFiles deletes and at once re-creates names no filter matches in a watched directory. On
+// Windows that keeps a deleted name reserved while anyone holds the file (Server 2019 and older), any open of
+// ours makes the re-create fail, as a stat on every Create event used to
+func TestNoTouchOnUnwantedFiles(t *testing.T) {
+	lh := newSafeTrackingLH()
+	dir, _ := startTestWatcher(t, lh, func(w *WatchManager) {})
+	var failed int
+	var first error
+	const n = 2000
+	for i := 0; i < n; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("capture_%d.tmp", i%10))
+		for pass := 0; pass < 2; pass++ {
+			fout, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640)
+			if err != nil {
+				if failed++; first == nil {
+					first = err
+				}
+				os.Remove(p)
+				continue
+			}
+			fout.WriteString(strings.Repeat("x", 4096))
+			fout.Close()
+			os.Remove(p)
+		}
+	}
+	if failed > 0 {
+		t.Fatalf("%d of %d creates failed, first: %v", failed, 2*n, first)
+	}
+}
+
+// keepsDeletedNames reports whether this Windows keeps a deleted name reserved while anyone holds the file open,
+// as Server 2019 and older do
+func keepsDeletedNames(t *testing.T) bool {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(p, nil, 0640); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openDeletableFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640)
+	if err != nil {
+		return true
+	}
+	f.Close()
+	os.Remove(p)
+	return false
 }

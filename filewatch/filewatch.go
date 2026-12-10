@@ -522,7 +522,7 @@ watchRoutine:
 				break watchRoutine
 			}
 			if evt.Op == fsnotify.Create {
-				fi, err := os.Stat(evt.Name)
+				fi, err := statEntry(evt.Name)
 				if err != nil {
 					continue
 				}
@@ -560,7 +560,7 @@ watchRoutine:
 				if err := wm.Remove(evt.Name); err != nil {
 					wm.logger.Error("error when trying to unwatch potential removed directory", log.KV("path", evt.Name), log.KVErr(err))
 				}
-				if ok, err := wm.deleteWatchedFile(evt.Name); err != nil {
+				if ok, err := wm.removedFile(evt.Name); err != nil {
 					wm.logger.Error("failed to stop watching file", log.KV("path", evt.Name), log.KVErr(err))
 				} else if ok {
 					wm.logger.Info("stopped watching file", log.KV("path", evt.Name))

@@ -81,7 +81,8 @@ type follower struct {
 	// FilterManager lock, so code holding that lock may read it without infoMtx.
 	infoMtx sync.Mutex
 	lastAct time.Time
-	deleted atomic.Bool //the routine exited because the file went delete-pending, windows only
+	deleted atomic.Bool  //the routine exited because the file went delete-pending, windows only
+	phase   atomic.Int32 //reading or claimed for closing, see enterRead, windows only
 }
 
 func NewFollower(cfg FollowerConfig) (*follower, error) {
@@ -300,8 +301,10 @@ func (f *follower) Close() error {
 	if err := f.fsn.Close(); err != nil {
 		f.err = err
 	}
-	if err := f.lnr.Close(); err != nil && !releasedOnDelete(err) {
-		f.err = err
+	if !f.readerReleased() {
+		if err := f.lnr.Close(); err != nil {
+			f.err = err
+		}
 	}
 	return f.err
 }
@@ -326,6 +329,10 @@ func (f *follower) IdleDuration() time.Duration {
 // If we got a writeEvent and ReadLine returns an EOF, we need to check
 // and make sure the file wasn't truncated
 func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
+	if !f.enterRead() {
+		return nil //being closed
+	}
+	defer f.leaveRead()
 	var hit bool
 	for {
 		ln, ok, sawEOF, err := f.lnr.ReadEntry()
@@ -394,9 +401,15 @@ func (f *follower) routine() {
 		}
 		return
 	}
+	delC, delStop := deleteCheckTicker()
+	defer delStop()
 routineLoop:
 	for {
 		select {
+		case <-delC:
+			if f.releaseIfDeleted() {
+				return
+			}
 		case err, ok := <-f.fsn.Errors:
 			if !ok {
 				break routineLoop

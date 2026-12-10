@@ -207,7 +207,15 @@ loop:
 			//its in the example from official golang libs
 			changes <- c.CurrentStatus
 			changes <- c.CurrentStatus
-		case svc.Stop, svc.Shutdown:
+		case svc.Shutdown:
+			//the OS kills services a few seconds into a shutdown, so save state now; lines not sent yet are
+			//read again on boot
+			infoout("%s stopping for system shutdown", serviceName)
+			changes <- svc.Status{State: svc.StopPending, WaitHint: stopWaitHint}
+			cancel()
+			m.Close()
+			return
+		case svc.Stop:
 			infoout("%s stopping", serviceName)
 			changes <- svc.Status{State: svc.StopPending, WaitHint: stopWaitHint}
 			m.closeBeforeCancel(cancel)
