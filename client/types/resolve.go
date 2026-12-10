@@ -64,7 +64,7 @@ func (tf Timeframe) Range() (RangeTimeframe, bool) {
 
 // ResolveTimeRangeRequest is the body of a request to resolve a timeframe.
 type ResolveTimeRangeRequest struct {
-	Timeframe *RangeTimeframe
+	Timeframe RangeTimeframe
 }
 
 // ResolveTimeRangeStatus is the discriminator for ResolveTimeRangeResponse.

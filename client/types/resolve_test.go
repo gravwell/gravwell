@@ -64,7 +64,8 @@ func TestTimeframeJSON(t *testing.T) {
 		{"preview drops stray fields", Timeframe{Kind: TimeframeKindPreview, Start: "NOW-1h", Timezone: NewNullable(denver)}, `{"Kind":"preview"}`},
 		{"empty kind", Timeframe{}, `{"Kind":""}`},
 		{"pointer", &Timeframe{Kind: TimeframeKindPreview}, `{"Kind":"preview"}`},
-		{"nil launch timeframe is left out", StartSearchRequest{}, ``},
+		{"unset launch timeframe is left out", StartSearchRequest{}, ``},
+		{"launch timeframe", StartSearchRequest{Timeframe: NewOptional(Timeframe{Kind: TimeframeKindPreview})}, `"Timeframe":{"Kind":"preview"}`},
 		{"launch info timeframe is null", SearchLaunchInfo{}, `"Timeframe":null`},
 		{"launch info timeframe", SearchLaunchInfo{Timeframe: NewNullable(Timeframe{Kind: TimeframeKindPreview})}, `"Timeframe":{"Kind":"preview"}`},
 	}
@@ -81,8 +82,12 @@ func TestTimeframeJSON(t *testing.T) {
 
 				switch tt.v.(type) {
 				case StartSearchRequest:
-					if strings.Contains(string(got), `"Timeframe"`) {
+					if tt.want == "" && strings.Contains(string(got), `"Timeframe"`) {
 						t.Fatalf("got %s, want no Timeframe", got)
+					}
+
+					if !strings.Contains(string(got), tt.want) {
+						t.Fatalf("got %s, want it to contain %s", got, tt.want)
 					}
 				case SearchLaunchInfo:
 					if !strings.Contains(string(got), tt.want) {
