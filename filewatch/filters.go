@@ -816,8 +816,7 @@ func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	defer f.mtx.Unlock()
 	var failed, tried int
 	var started []*follower // newest first
-	for i := len(lst) - 1; i >= 0; i-- {
-		wf := lst[i]
+	for _, wf := range slices.Backward(lst) {
 		n := f.matchCount(wf.pth)
 		if n == 0 {
 			continue

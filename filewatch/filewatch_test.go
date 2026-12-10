@@ -928,7 +928,7 @@ func TestStartupKeepsNewestFiles(t *testing.T) {
 	fireWatcher(func(workingDir string, w *WatchManager) error {
 		// create the files before Add, so only the startup scan sees them
 		// name order is the reverse of mtime order, so directory order can't pass by accident
-		for i := 0; i < total; i++ {
+		for i := range total {
 			p := filepath.Join(workingDir, fmt.Sprintf("paco%02d", i))
 			if err := os.WriteFile(p, []byte("test\n"), 0644); err != nil {
 				return err
@@ -942,7 +942,7 @@ func TestStartupKeepsNewestFiles(t *testing.T) {
 			}
 		}
 		// newer files that match no filter must not take the slots
-		for i := 0; i < maxWatched; i++ {
+		for i := range maxWatched {
 			p := filepath.Join(workingDir, fmt.Sprintf("other%02d", i))
 			if err := os.WriteFile(p, []byte("test\n"), 0644); err != nil {
 				return err
@@ -996,7 +996,7 @@ func TestStartupKeepsNewestFiles(t *testing.T) {
 func TestStartupNegativeMaxFilesWatched(t *testing.T) {
 	lh := newSafeTrackingLH()
 	fireWatcher(func(workingDir string, w *WatchManager) error {
-		for i := 0; i < 3; i++ {
+		for i := range 3 {
 			if err := os.WriteFile(filepath.Join(workingDir, fmt.Sprintf("paco%02d", i)), []byte("test\n"), 0644); err != nil {
 				return err
 			}
