@@ -783,3 +783,72 @@ func TestDeletedAtMarshalsNullable(t *testing.T) {
 		require.True(t, g.DeletedAt.IsNull())
 	})
 }
+
+// TestMapResponseRoundTrip covers heatmap and pointmap responses with and without entries (issues#3487).
+func TestMapResponseRoundTrip(t *testing.T) {
+	hm := []types.HeatmapValue{{Location: types.Location{Lat: 1.5, Long: -2.5}, Magnitude: 3}, {Location: types.Location{Lat: 4, Long: 5}}}
+	pm := []types.PointmapValue{{Loc: types.Location{Lat: 1.5, Long: -2.5}}, {Loc: types.Location{Lat: 4, Long: 5}}}
+	tests := []struct {
+		name    string
+		src     any
+		entries func(decoded any) any
+		want    any
+	}{
+		{"heatmap nil entries", types.HeatmapResponse{Messages: []types.Message{{ID: 1}}},
+			func(d any) any { return d.(*types.HeatmapResponse).Entries }, []types.HeatmapValue(nil)},
+		{"heatmap empty entries", types.HeatmapResponse{Messages: []types.Message{{ID: 1}}, Entries: []types.HeatmapValue{}},
+			func(d any) any { return d.(*types.HeatmapResponse).Entries }, []types.HeatmapValue(nil)},
+		{"heatmap with entries", types.HeatmapResponse{Messages: []types.Message{{ID: 1}}, Entries: hm},
+			func(d any) any { return d.(*types.HeatmapResponse).Entries }, hm},
+		{"pointmap nil entries", types.PointmapResponse{Messages: []types.Message{{ID: 1}}},
+			func(d any) any { return d.(*types.PointmapResponse).Entries }, []types.PointmapValue(nil)},
+		{"pointmap empty entries", types.PointmapResponse{Messages: []types.Message{{ID: 1}}, Entries: []types.PointmapValue{}},
+			func(d any) any { return d.(*types.PointmapResponse).Entries }, []types.PointmapValue(nil)},
+		{"pointmap with entries", types.PointmapResponse{Messages: []types.Message{{ID: 1}}, Entries: pm},
+			func(d any) any { return d.(*types.PointmapResponse).Entries }, pm},
+	}
+	marshalers := []struct {
+		name      string
+		marshal   func(any) ([]byte, error)
+		unmarshal func([]byte, any) error
+	}{
+		{"v1", v1.Marshal, v1.Unmarshal},
+		{"v2", func(v any) ([]byte, error) { return v2.Marshal(v, jsoncompat.Opts) },
+			func(b []byte, v any) error { return v2.Unmarshal(b, v, jsoncompat.Opts) }},
+	}
+	for _, m := range marshalers {
+		for _, tt := range tests {
+			t.Run(m.name+"/"+tt.name, func(t *testing.T) {
+				b, err := m.marshal(tt.src)
+				require.NoError(t, err)
+				require.True(t, v1.Valid(b), "invalid JSON: %s", b)
+
+				decoded := reflect.New(reflect.TypeOf(tt.src)).Interface()
+				require.NoError(t, m.unmarshal(b, decoded))
+				require.Equal(t, 1, reflect.ValueOf(decoded).Elem().FieldByName("Messages").Len())
+				require.Equal(t, tt.want, tt.entries(decoded))
+			})
+		}
+	}
+}
+
+// TestEmptySplicedResponsesValid checks every spliced response type marshals to valid JSON when empty.
+func TestEmptySplicedResponsesValid(t *testing.T) {
+	for _, src := range []any{
+		types.HeatmapResponse{}, types.PointmapResponse{}, types.P2PResponse{},
+		types.ChartResponse{}, types.FdgResponse{}, types.StackGraphResponse{},
+		types.TableResponse{}, types.GaugeResponse{}, types.WordcloudResponse{},
+		types.TextResponse{}, types.RawResponse{},
+	} {
+		name := reflect.TypeOf(src).Name()
+		t.Run(name, func(t *testing.T) {
+			b1, err := v1.Marshal(src)
+			require.NoError(t, err)
+			require.True(t, v1.Valid(b1), "v1 invalid JSON: %s", b1)
+			b2, err := v2.Marshal(src, jsoncompat.Opts)
+			require.NoError(t, err)
+			require.True(t, v1.Valid(b2), "v2 invalid JSON: %s", b2)
+			require.NoError(t, v2.Unmarshal(b2, reflect.New(reflect.TypeOf(src)).Interface(), jsoncompat.Opts))
+		})
+	}
+}
