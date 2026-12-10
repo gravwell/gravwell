@@ -64,7 +64,7 @@ type FollowerConfig struct {
 
 type follower struct {
 	FileName
-	filterId int
+	filterId int // index into FilterManager.filters, guarded by its lock
 	id       FileId
 	lnr      Reader
 	state    *int64
@@ -75,7 +75,10 @@ type follower struct {
 	fsn      *fsnotify.Watcher
 	wg       *sync.WaitGroup
 	lh       handler
-	lastAct  time.Time
+	// infoMtx guards lastAct and FileName. FileName writes also hold the
+	// FilterManager lock, so code holding that lock may read it without infoMtx.
+	infoMtx sync.Mutex
+	lastAct time.Time
 }
 
 func NewFollower(cfg FollowerConfig) (*follower, error) {
@@ -92,14 +95,15 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 		return nil, err
 	}
 
-	if _, err := fin.Seek(*cfg.State, 0); err != nil {
+	start := atomic.LoadInt64(cfg.State)
+	if _, err := fin.Seek(start, 0); err != nil {
 		fin.Close()
 		return nil, err
 	}
 	rdrCfg := ReaderConfig{
 		Fin:        fin,
 		MaxLineLen: defaultMaxLine,
-		StartIndex: *cfg.State,
+		StartIndex: start,
 		Engine:     cfg.Engine,
 		EngineArgs: cfg.EngineArgs,
 	}
@@ -139,6 +143,26 @@ func (f *follower) FilterId() int {
 
 func (f *follower) FileId() FileId {
 	return f.id
+}
+
+// filePath returns the followed path; the FilterManager may rename it while running.
+func (f *follower) filePath() string {
+	f.infoMtx.Lock()
+	defer f.infoMtx.Unlock()
+	return f.FilePath
+}
+
+// setFileName renames the follower; the caller must hold the FilterManager lock.
+func (f *follower) setFileName(fn FileName) {
+	f.infoMtx.Lock()
+	f.FileName = fn
+	f.infoMtx.Unlock()
+}
+
+func (f *follower) setLastAct(t time.Time) {
+	f.infoMtx.Lock()
+	f.lastAct = t
+	f.infoMtx.Unlock()
 }
 
 // lastFileModTime is a helper that pulls back the file modification time
@@ -194,8 +218,8 @@ func (f *follower) Sync(qc chan os.Signal) (bool, error) {
 				if ln, err = f.lnr.ReadRemaining(); err != nil {
 					return false, err
 				} else if len(ln) > 0 {
-					if err = f.lh.HandleLog(ln, time.Now(), f.FilePath); err == nil {
-						*f.state = f.lnr.Index()
+					if err = f.lh.HandleLog(ln, time.Now(), f.filePath()); err == nil {
+						atomic.StoreInt64(f.state, f.lnr.Index())
 					}
 				}
 			}
@@ -203,11 +227,11 @@ func (f *follower) Sync(qc chan os.Signal) (bool, error) {
 		}
 		//actually handle the line
 		now := time.Now()
-		if err := f.lh.HandleLog(ln, now, f.FilePath); err != nil {
+		if err := f.lh.HandleLog(ln, now, f.filePath()); err != nil {
 			return false, err
 		}
-		*f.state = f.lnr.Index()
-		f.lastAct = now
+		atomic.StoreInt64(f.state, f.lnr.Index())
+		f.setLastAct(now)
 		// This makes sure we don't read forever, in case the writer is really fast
 		// and the connection to the indexer isn't.
 		if f.lnr.Index() >= size {
@@ -215,7 +239,7 @@ func (f *follower) Sync(qc chan os.Signal) (bool, error) {
 		}
 		select {
 		case <-qc:
-			f.lastAct = now
+			f.setLastAct(now)
 			return true, nil //just asked to quit
 		default:
 		}
@@ -288,6 +312,8 @@ func (f *follower) Running() bool {
 }
 
 func (f *follower) IdleDuration() time.Duration {
+	f.infoMtx.Lock()
+	defer f.infoMtx.Unlock()
 	return time.Since(f.lastAct)
 }
 
@@ -308,9 +334,9 @@ func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
 			if err != nil {
 				return err
 			}
-			if sz < *f.state {
+			if sz < atomic.LoadInt64(f.state) {
 				// the file must have been truncated
-				*f.state = 0
+				atomic.StoreInt64(f.state, 0)
 				if err = f.lnr.SeekFile(0); err != nil {
 					return err
 				}
@@ -320,16 +346,16 @@ func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
 			// e.g. no trailing newline or delimiter, but what IS there has been sitting for XYZ seconds
 			// go ahead and consume it
 			var force bool
-			if idleTime := time.Since(f.lastAct); (idleTime > maxIdleDataTime && allowPartial) || removing {
+			if idleTime := f.IdleDuration(); (idleTime > maxIdleDataTime && allowPartial) || removing {
 				force = true
 			}
 			if force {
 				if ln, err = f.lnr.ReadRemaining(); err != nil {
 					return err
 				} else if len(ln) > 0 {
-					if err = f.lh.HandleLog(ln, time.Now(), f.FilePath); err == nil {
+					if err = f.lh.HandleLog(ln, time.Now(), f.filePath()); err == nil {
 						hit = true
-						*f.state = f.lnr.Index()
+						atomic.StoreInt64(f.state, f.lnr.Index())
 					}
 				}
 				return err
@@ -337,14 +363,14 @@ func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
 			break
 		}
 		//actually handle the line
-		if err := f.lh.HandleLog(ln, time.Now(), f.FilePath); err != nil {
+		if err := f.lh.HandleLog(ln, time.Now(), f.filePath()); err != nil {
 			return err
 		}
-		*f.state = f.lnr.Index()
+		atomic.StoreInt64(f.state, f.lnr.Index())
 		hit = true
 	}
 	if hit {
-		f.lastAct = time.Now()
+		f.setLastAct(time.Now())
 	}
 	return nil
 }
