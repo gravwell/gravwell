@@ -51,7 +51,7 @@ echo "Running go test -v"
         go test -v ./ingest/config
         go test -v ./ingest/log
         go test -v ./timegrinder
-        go test -v ./filewatch
+        CGO_ENABLED=1 go test -race -v ./filewatch
         go test -v ./hosted
         go test -v ./ingesters/utils/...
         go test -v ./ingesters/kafka_consumer
