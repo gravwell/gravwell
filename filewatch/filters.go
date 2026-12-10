@@ -77,6 +77,7 @@ type FilterManager struct {
 	stateFout       *os.File
 	maxFilesWatched int
 	logger          ingest.IngestLogger
+	fmPlatform      //Close-Inactive and rotation tracking, windows only
 }
 
 func NewFilterManager(stateFile string) (*FilterManager, error) {
@@ -185,6 +186,7 @@ func (f *FilterManager) expungeOldFiles() error {
 }
 
 func (f *FilterManager) Close() (err error) {
+	f.waitDrains()
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
 
@@ -290,6 +292,7 @@ func (f *FilterManager) RemoveDirectory(path string) error {
 }
 
 func (f *FilterManager) nolockRemoveDirectory(path string, purgeState bool) (err error) {
+	f.forgetClosedIn(path)
 	// followers hold their filter's index, so map old indices to new ones (-1 if dropped)
 	remap := make([]int, len(f.filters))
 	kept := f.filters[:0]
@@ -333,6 +336,7 @@ func (f *FilterManager) RemoveFollower(fpath string) (bool, error) {
 	//get file path and base name
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
+	f.forgetClosedAt(fpath)
 	return f.nolockRemoveFollower(fpath, true)
 }
 
@@ -390,6 +394,7 @@ func (f *FilterManager) findFileId(base string, mtchs []string, id FileId) (p st
 func (f *FilterManager) RenameFollower(fpath string) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
+	f.drainRenamedClosed(fpath)
 
 	//find the id for the potentially old filename
 	var id FileId
@@ -418,7 +423,8 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 		}
 
 		//check base directory and pattern match
-		if p, ok := f.findFileId(v.loc, v.mtchs, id); ok {
+		p, ok := f.renameLookup(v.loc, v.mtchs, id)
+		if ok {
 			found = true
 			//we found it, make sure its not the same damn file name
 			if p == fpath {
@@ -529,6 +535,11 @@ func (f *FilterManager) addFollower(fcfg FollowerConfig) error {
 	if err != nil {
 		return err
 	}
+	if fcfg.wantID != nil && fl.FileId() != *fcfg.wantID {
+		//replaced between checking and opening it, the new file's own event will pick it up
+		fl.Close()
+		return &os.PathError{Op: "open", Path: fcfg.FilePath, Err: os.ErrNotExist}
+	}
 	var tag string
 	if fcfg.Handler != nil {
 		tag = fcfg.Handler.Tag()
@@ -575,11 +586,18 @@ func (f *FilterManager) addSeekInfo(bname, fpath string) *int64 {
 // launchFollowers starts a follower for each filter that matches fpath. A filter that fails
 // doesn't stop the rest; ok reports whether any follower started, err joins the failures.
 func (f *FilterManager) launchFollowers(fpath string, deleteState bool) (ok bool, err error) {
+	if f.skipUnwanted(fpath) {
+		return false, nil
+	}
 	//get ID
 	id, err := getFileIdFromName(fpath)
 	if err != nil {
+		if ignoreMissing(err) {
+			err = nil
+		}
 		return false, err
 	}
+	resume := f.closedFor(fpath, id)
 
 	//check if this is just a renaming
 	isRename, err := f.checkRename(fpath, id)
@@ -615,7 +633,10 @@ FILTER_LOOP:
 		}
 
 		si = nil
-		if !deleteState {
+		cf := resume[v.bname]
+		if cf != nil {
+			si = cf.state //closed by Close-Inactive, maybe renamed since
+		} else if !deleteState {
 			//see if we have state information for this file
 			si = f.seekInfo(v.bname, fpath)
 		}
@@ -630,10 +651,18 @@ FILTER_LOOP:
 			State:                si,
 			FilterID:             i,
 			Handler:              v.lh,
+			wantID:               wantIDFor(id),
 		}
 		if err := f.addFollower(fcfg); err != nil {
+			if ignoreMissing(err) {
+				f.dropUnusedState(FileName{BaseName: v.bname, FilePath: fpath}, si)
+				break //the file is gone, the other filters would fail too
+			}
 			errs = append(errs, fmt.Errorf("filter %s: %w", v.bname, err))
 			continue
+		}
+		if cf != nil {
+			f.resumeClosed(cf, fpath)
 		}
 		ok = true
 	}
@@ -741,6 +770,9 @@ func (f *FilterManager) matchFile(mtchs []string, fname string) (matched bool) {
 func (f *FilterManager) CatchupFile(wf watchedFile, qc chan os.Signal) (bool, error) {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
+	if f.skipUnwanted(wf.pth) {
+		return false, nil
+	}
 	//get ID
 	id, err := getFileIdFromName(wf.pth)
 	if err != nil {
