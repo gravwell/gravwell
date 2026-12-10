@@ -44,7 +44,7 @@ func TestResolveTimeRangeKind(t *testing.T) {
 				t.Fatalf("ResolveTimeRange: %v", err)
 			}
 
-			if got.Timeframe == nil || got.Timeframe.Kind != tt.want {
+			if got.Timeframe.Kind != tt.want {
 				t.Errorf("sent Timeframe %+v, want Kind %q", got.Timeframe, tt.want)
 			}
 			if resp.Status != types.ResolveTimeRangeStatusFailed || resp.Error != "End: bad" {
