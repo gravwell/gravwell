@@ -350,26 +350,37 @@ type AttachSearchResponse struct {
 	Info        *SearchInfo `json:",omitempty"` //info if available
 }
 
-// SearchInfo contains information about a search, including the search
-// parameters, status, and metadata.
-type SearchInfo struct {
+// SearchSummary is a search as the search list (POST /api/list/searches)
+// returns it: its query, state, timing, launch info, item count and storage
+// sizes. [SearchInfo] embeds it and has the rest.
+type SearchSummary struct {
 	CommonFields
 
-	UserQuery      string         //query provided by the user on search
-	EffectiveQuery string         //the effective query that was actually used
-	StartRange     time.Time      //start time range
-	EndRange       time.Time      //end time range
-	Started        time.Time      //time when the search was kicked off
-	LastUpdate     time.Time      //last timestamp we saw (tells us where indexers are working)
-	Duration       time.Duration  //Amount of time required to complete the search
-	StoreSize      int64          //size of the main storage file
-	IndexSize      int64          //size of an extra index file
-	ItemCount      int64          //How many items have been stored
-	Metadata       jsontext.Value `json:",omitempty"` //additional metadata associated with a search
-	NoHistory      bool           // set to true if this search was launched with the "no history" flag, typically means it is an automated search.
-	Background     bool           // set to true if this search has been marked as backgrounded.
+	UserQuery       string           //query provided by the user on search
+	EffectiveQuery  string           //the effective query that was actually used
+	Started         time.Time        //time when the search was kicked off
+	LastUpdate      time.Time        //last timestamp we saw (tells us where indexers are working)
+	Duration        time.Duration    //Amount of time required to complete the search
+	LaunchInfo      SearchLaunchInfo // information about how a search was launched
+	Import          ImportInfo       //information attached if this search is saved and from an external import
+	State           SearchState      // live in-memory lifecycle state of the search (active/attached/dormant/saving/pending)
+	AttachedClients int              // number of clients currently attached to this search
+	ItemCount       int64            //How many items have been stored
+	StoreSize       int64            //size of the main storage file
+	IndexSize       int64            //size of an extra index file
+	StoredData      int64            // StoreSize + IndexSize, combined for convenience
+}
 
-	LaunchInfo SearchLaunchInfo // information about how a search was launched
+// SearchInfo contains everything about a search: the [SearchSummary] fields,
+// plus its parameters, results kind, renderer settings, stats and metadata.
+type SearchInfo struct {
+	SearchSummary
+
+	StartRange time.Time      //start time range
+	EndRange   time.Time      //end time range
+	Metadata   jsontext.Value `json:",omitempty"` //additional metadata associated with a search
+	NoHistory  bool           // set to true if this search was launched with the "no history" flag, typically means it is an automated search.
+	Background bool           // set to true if this search has been marked as backgrounded.
 
 	// The remaining fields are low-churn/rarely-filtered-on
 	// details about the search.
@@ -381,11 +392,10 @@ type SearchInfo struct {
 	CollapsingIndex       int
 	MinZoomWindow         uint // what is the smallest minimum zoom window in seconds
 	Tags                  []string
-	EVs                   []string   // EVs produced by the search
-	Import                ImportInfo //information attached if this search is saved and from an external import
-	MultiTag              bool       // MultiTag is true when the search covers more than one tag.
-	ModifiesData          bool       // ModifiesData is true when a search module in the pipeline rewrote the entry DATA field.
-	AXEligible            bool       // AXEligible is true when the search can serve as a base for AX generation: the renderer is raw, and both MultiTag and ModifiesData are false.
+	EVs                   []string // EVs produced by the search
+	MultiTag              bool     // MultiTag is true when the search covers more than one tag.
+	ModifiesData          bool     // ModifiesData is true when a search module in the pipeline rewrote the entry DATA field.
+	AXEligible            bool     // AXEligible is true when the search can serve as a base for AX generation: the renderer is raw, and both MultiTag and ModifiesData are false.
 	// ResultsKind indicates the Results API response payload type callers will receive.
 	// It's one of [ResultsKindTable] or [ResultsKindGraph].
 	ResultsKind ResultsKind
@@ -399,13 +409,10 @@ type SearchInfo struct {
 
 	// The webserver which owns the search
 	Webserver string
-
-	State           SearchState // live in-memory lifecycle state of the search (active/attached/dormant/saving/pending)
-	AttachedClients int         // number of clients currently attached to this search
-	StoredData      int64       // StoreSize + IndexSize, combined for convenience
 }
 
-type SearchInfoListResponse = ListResponse[SearchInfo]
+// SearchSummaryListResponse is a page of the search list.
+type SearchSummaryListResponse = ListResponse[SearchSummary]
 
 // SearchLaunchInput is the launch information a client sends when it starts a
 // search. The server fills in a default for each omitted field: an omitted
