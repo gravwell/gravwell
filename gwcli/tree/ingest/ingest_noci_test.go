@@ -22,6 +22,7 @@ import (
 	"github.com/Pallinder/go-randomdata"
 	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/state"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/testsupport"
 	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/uniques"
@@ -41,6 +42,7 @@ func init() {
 }
 
 func Test_autoingest(t *testing.T) {
+	state.SetInteractive(false)
 	dir := t.TempDir()
 
 	if err := clilog.Init(path.Join(dir, "dev.log"), "debug"); err != nil {
@@ -61,24 +63,24 @@ func Test_autoingest(t *testing.T) {
 		wantCount        uint
 		expectedOutcomes map[string]bool // filename -> expectingAnError?
 	}{
-		{"0 pairs", args{[]pair{}, ingestFlags{noInteractive: true}},
+		{"0 pairs", args{[]pair{}, ingestFlags{}},
 			0, nil},
 		{"1 pair", args{
 			[]pair{{path: "hello", tag: "test"}},
-			ingestFlags{noInteractive: true}},
+			ingestFlags{}},
 			1, map[string]bool{"hello": false}},
-		{"1 pair, no tag no default", args{[]pair{{"hello", ""}}, ingestFlags{noInteractive: true}},
+		{"1 pair, no tag no default", args{[]pair{{"hello", ""}}, ingestFlags{}},
 			1, map[string]bool{"hello": true}},
 		{"2 pairs",
 			args{
 				[]pair{{"file1", "tag1"}, {"dir/file2", "tag2"}},
-				ingestFlags{noInteractive: true},
+				ingestFlags{},
 			},
 			2, map[string]bool{"file1": false, "dir/file2": false}},
 		{"2 pair, default tag",
 			args{
 				[]pair{{path: "Ironeye"}, {path: "Duchess"}},
-				ingestFlags{noInteractive: true, defaultTag: "Limveld"},
+				ingestFlags{defaultTag: "Limveld"},
 			}, 2, map[string]bool{"Ironeye": false, "Duchess": false}},
 	}
 	for _, tt := range tests {
@@ -154,6 +156,8 @@ func Test_autoingest(t *testing.T) {
 
 	// run directory ingestion tests
 	t.Run("directory ingestion", func(t *testing.T) {
+		state.SetInteractive(false)
+
 		dir := t.TempDir()
 
 		// build a directory to ingest
@@ -191,7 +195,7 @@ func Test_autoingest(t *testing.T) {
 			tag := "shallow" + randomdata.Alphanumeric(10)
 
 			// execute autoingest and await results on the channel
-			ch := autoingest(ingestFlags{noInteractive: true}, []pair{{path: dir, tag: tag}})
+			ch := autoingest(ingestFlags{}, []pair{{path: dir, tag: tag}})
 
 			// collect responses
 			// shallow should ONLY match filesA/B/C
@@ -221,7 +225,7 @@ func Test_autoingest(t *testing.T) {
 			tag := "recursive" + randomdata.Alphanumeric(10)
 
 			// execute autoingest and await results on the channel
-			ch := autoingest(ingestFlags{noInteractive: true, recursive: true}, []pair{{path: dir, tag: tag}})
+			ch := autoingest(ingestFlags{recursive: true}, []pair{{path: dir, tag: tag}})
 
 			// collect responses
 			// shallow should match all five files

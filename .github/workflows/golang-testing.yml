@@ -114,6 +114,7 @@ jobs:
         go test -p 4 $NATIVE_NO_GWCLI
         go test -p 4 -tags ci ./gwcli/...
         CGO_ENABLED=1 go test -race -p 4 $CGO_PKG
+        CGO_ENABLED=1 go test -race ./filewatch
 
     - name: Building native components
       run: |

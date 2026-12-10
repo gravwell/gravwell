@@ -130,10 +130,17 @@ func (n NullablePatchIn[T]) IsZero() bool {
 	return n.IsOmitted()
 }
 
-// IsOpaqueValue reports that NullablePatchIn[T] is an opaque, self-marshaling value.
-// See Optional[T].IsOpaqueValue for more information.
-func (n NullablePatchIn[T]) IsOpaqueValue() bool {
-	return true
+// OpaqueValue makes weave treat n as a single column rather than a struct to recurse into.
+//
+// a null n prints "null" and an omitted n prints as an empty cell.
+func (n NullablePatchIn[T]) OpaqueValue() any {
+	switch n.state {
+	case npNull:
+		return "null"
+	case npOmit:
+		return nil
+	}
+	return n.value
 }
 
 // UnmarshalJSONFrom decodes the given data into n's value.
