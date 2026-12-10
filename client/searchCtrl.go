@@ -102,15 +102,15 @@ func (c *Client) SetAccess(sid string, ownerID int32, readers, writers types.ACL
 
 // ListSearches returns a list of all searches the current user has access to
 // and their current status.
-func (c *Client) ListSearches(opts types.QueryOptions) (types.SearchInfoListResponse, error) {
-	return c.post[types.QueryOptions, types.SearchInfoListResponse](LIST_SEARCHES_URL, &opts)
+func (c *Client) ListSearches(opts types.QueryOptions) (types.SearchSummaryListResponse, error) {
+	return c.post[types.QueryOptions, types.SearchSummaryListResponse](LIST_SEARCHES_URL, &opts)
 }
 
 // ListAllSearches returns a list of all searches on the system. Only admin
 // users can use this function.
-func (c *Client) ListAllSearches(opts types.QueryOptions) (types.SearchInfoListResponse, error) {
+func (c *Client) ListAllSearches(opts types.QueryOptions) (types.SearchSummaryListResponse, error) {
 	opts.All = true // we'll reject this if the user isn't actually an admin
-	return c.post[types.QueryOptions, types.SearchInfoListResponse](LIST_SEARCHES_URL, &opts)
+	return c.post[types.QueryOptions, types.SearchSummaryListResponse](LIST_SEARCHES_URL, &opts)
 }
 
 // GetSearchHistoryEntry retrieves a single search history entry by ID.

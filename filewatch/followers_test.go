@@ -18,8 +18,6 @@ import (
 const (
 	baseName    string = `testing`
 	altBaseName string = `niner`
-
-	movePath string = `/tmp/follower_test.log.tmp`
 )
 
 var (
@@ -91,7 +89,7 @@ func TestNewStartStop(t *testing.T) {
 	cleanFile(fname, t)
 }
 
-func testStart(b, f string, tlh *trackingLH, fPtr *int64) (fl *follower, err error) {
+func testStart(b, f string, tlh *safeTrackingLH, fPtr *int64) (fl *follower, err error) {
 	fcfg := FollowerConfig{
 		BaseName: b,
 		FilePath: f,
@@ -111,12 +109,12 @@ func testStart(b, f string, tlh *trackingLH, fPtr *int64) (fl *follower, err err
 	return
 }
 
-func waitForStop(fl *follower, tlh *trackingLH, l int) error {
+func waitForStop(fl *follower, tlh *safeTrackingLH, l int) error {
 	//up to 1 second for it to stop
 	var i int
 	//wait for it to actually quit
 	for i = 0; i < 100; i++ {
-		if l == len(tlh.mp) {
+		if l == tlh.Len() {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -133,13 +131,13 @@ func waitForStop(fl *follower, tlh *trackingLH, l int) error {
 }
 
 func TestFeeder(t *testing.T) {
-	var tlh trackingLH
+	tlh := newSafeTrackingLH()
 	var state int64
 	fname, err := newFileName()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fl, err := testStart(baseName, fname, &tlh, &state)
+	fl, err := testStart(baseName, fname, tlh, &state)
 	if err != nil {
 		os.RemoveAll(fname)
 		t.Fatal(err)
@@ -152,7 +150,7 @@ func TestFeeder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := waitForStop(fl, &tlh, len(mp)); err != nil {
+	if err := waitForStop(fl, tlh, len(mp)); err != nil {
 		os.RemoveAll(fname)
 		t.Fatal(err)
 	}
@@ -172,13 +170,13 @@ func TestFeeder(t *testing.T) {
 }
 
 func TestMove(t *testing.T) {
-	var tlh trackingLH
+	tlh := newSafeTrackingLH()
 	var state int64
 	fname, err := newFileName()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fl, err := testStart(baseName, fname, &tlh, &state)
+	fl, err := testStart(baseName, fname, tlh, &state)
 	if err != nil {
 		os.RemoveAll(fname)
 		t.Fatal(err)
@@ -191,7 +189,8 @@ func TestMove(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	//move the file to /tmp/
+	//move the file; keep it in the same directory so the rename works under any TMPDIR
+	movePath := fname + `.moved`
 	if err := os.Rename(fname, movePath); err != nil {
 		os.RemoveAll(fname)
 		t.Fatal(err)
@@ -199,7 +198,7 @@ func TestMove(t *testing.T) {
 	defer os.RemoveAll(movePath)
 	time.Sleep(10 * time.Millisecond)
 
-	if err := waitForStop(fl, &tlh, len(mp)); err != nil {
+	if err := waitForStop(fl, tlh, len(mp)); err != nil {
 		os.RemoveAll(fname)
 		t.Fatal(err)
 	}
@@ -233,21 +232,6 @@ type countingLH struct {
 func (h *countingLH) HandleLog(b []byte, ts time.Time, fname string) error {
 	if len(b) > 0 && !ts.IsZero() {
 		h.cnt++
-	}
-	return nil
-}
-
-type trackingLH struct {
-	testTagger
-	mp map[string]time.Time
-}
-
-func (h *trackingLH) HandleLog(b []byte, ts time.Time, fname string) error {
-	if h.mp == nil {
-		h.mp = map[string]time.Time{}
-	}
-	if len(b) > 0 {
-		h.mp[string(b)] = ts
 	}
 	return nil
 }
