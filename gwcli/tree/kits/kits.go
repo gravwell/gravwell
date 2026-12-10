@@ -870,7 +870,7 @@ func build() action.Pair {
 			AddtlFlags: func() *pflag.FlagSet {
 				fs := &pflag.FlagSet{}
 				fs.Bool("no-clobber", false, "Do not truncate files with matching names. Instead, return an error.")
-				fs.String(buildFlagRebuild, "", "Instead of composing a kit from scratch, re-execute a prior build request by its Kit ID. "+
+				fs.String(buildFlagRebuild, "", "Instead of composing a kit from scratch, re-execute the newest build request for the given Kit ID. "+
 					"As embedded items cannot be selected individually, providing a new path (interactively or "+
 					"via --embedded-items) will clobber (or append to, if --"+buildFlagAppendEmbedded+" is given) existing embedded items.")
 				fs.Bool(buildFlagAppendEmbedded, false, "Only applies when --"+buildFlagRebuild+" or --"+buildFlagRepack+" are specified. "+
@@ -1046,8 +1046,7 @@ func collectEmbeddedItems(dirPath string, recur bool) ([]types.KitEmbeddedItem, 
 func buildRequests() action.Pair {
 	return scaffoldlist.NewListAction(
 		"list kit build requests",
-		"Display details about prior kit builds, including their ID so a rebuild request can be issued to "+stylesheet.Path(true, "kits", "build")+"."+
-			"Note that only the most recent build request is stored for each unique kit ID (e.g. \"io.gravwell.foo\").",
+		"Display details about prior kit builds, including their KitID so a rebuild request can be issued to "+stylesheet.Path(true, "kits", "build")+".",
 		types.KitBuildRequest{},
 		func(addtlFlags *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.KitBuildRequest, error) {
 			return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListKitBuildHistory)
@@ -1060,7 +1059,7 @@ func buildRequests() action.Pair {
 				IPermissions: []types.Capability{types.KitBuild},
 				XPermissions: []types.Capability{types.KitBuild},
 			},
-			DefaultColumns:    []string{"KitID", "KitVersion", "CommonFields.CreatedAt"},
+			DefaultColumns:    []string{"CommonFields.ID", "KitID", "KitVersion", "CommonFields.CreatedAt"},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 		})
 }
