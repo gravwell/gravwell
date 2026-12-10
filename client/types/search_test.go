@@ -582,6 +582,43 @@ func TestSearchInfoMarshal(t *testing.T) {
 	}
 }
 
+// SearchInfo embeds SearchSummary; the wire format must stay flat, and a
+// SearchInfo body must decode as a SearchSummary.
+func TestSearchInfoEmbedsSummaryFlat(t *testing.T) {
+	si := SearchInfo{
+		ID:              "sid",
+		UserQuery:       "tag=foo",
+		AttachedClients: 2,
+		State:           SearchState{Status: SearchStatusRunning},
+		ItemCount:       7,
+		ResultsKind:     ResultsKindTable,
+	}
+	b, err := json.Marshal(si)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(b, &top); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := top["SearchSummary"]; ok {
+		t.Fatalf("SearchSummary is nested, want it flattened: %s", b)
+	}
+	for _, k := range []string{"ID", "UserQuery", "AttachedClients", "State", "ItemCount", "ResultsKind"} {
+		if _, ok := top[k]; !ok {
+			t.Errorf("key %q missing from %s", k, b)
+		}
+	}
+
+	var sum SearchSummary
+	if err := json.Unmarshal(b, &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.ID != "sid" || sum.UserQuery != "tag=foo" || sum.AttachedClients != 2 || sum.State.Status != SearchStatusRunning || sum.ItemCount != 7 {
+		t.Fatalf("SearchSummary decoded as %+v", sum)
+	}
+}
+
 func TestSearchSessionRefreshRequestOmission(t *testing.T) {
 	req := SearchSessionRefreshRequest{Sessions: []SearchSessionRefresh{{
 		SearchID:  "1",
