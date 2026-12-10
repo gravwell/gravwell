@@ -360,3 +360,45 @@ func TestSanitizeIconReadsEverySizeUnit(t *testing.T) {
 		})
 	}
 }
+
+// TestSanitizePaintReferencesIgnoreCase covers url( written the ways a browser also reads
+// it: in any case, or with a CSS escape.  Only a plain local reference survives.
+func TestSanitizePaintReferencesIgnoreCase(t *testing.T) {
+	for _, paint := range []string{
+		`URL(https://evil.example/x.svg#g)`,
+		`Url( '/api/logout#g' )`,
+		`u\72l(/api/x#g)`,
+		`\75 rl(https://evil.example/p.svg#g)`,
+	} {
+		out, ok := Sanitize(`<svg><path d="M0 0" fill="` + paint + `"/></svg>`)
+		if !ok {
+			t.Fatalf("%q: the icon was refused outright", paint)
+		}
+		if strings.Contains(out, `fill=`) {
+			t.Errorf("%q survived as %s", paint, out)
+		}
+	}
+	// a local reference in another case is still a local reference, and still prefixed
+	out, ok := Sanitize(`<svg><defs><linearGradient id="g"/></defs><path d="M0 0" fill="URL(#g)"/></svg>`)
+	if !ok || !strings.Contains(out, `fill="url(#`) || strings.Contains(out, `fill="url(#g)"`) {
+		t.Errorf("a local reference was not kept and prefixed: %s", out)
+	}
+}
+
+// TestSanitizeTextOnlyInTitleOrDesc covers text, which is meant to survive only as the
+// content of a title or desc, and a nested svg, which is a container rather than a shape.
+func TestSanitizeTextOnlyInTitleOrDesc(t *testing.T) {
+	out, ok := Sanitize(`<svg>loose text<title>kept</title><path d="M0 0"/><g>more text</g></svg>`)
+	if !ok {
+		t.Fatal("the icon was refused")
+	}
+	if strings.Contains(out, `loose text`) || strings.Contains(out, `more text`) {
+		t.Errorf("text outside a title or desc survived: %s", out)
+	}
+	if !strings.Contains(out, `<title>kept</title>`) {
+		t.Errorf("the title text was lost: %s", out)
+	}
+	if _, ok := Sanitize(`<svg><svg/></svg>`); ok {
+		t.Error("an icon of nothing but an empty nested svg was accepted as drawing something")
+	}
+}

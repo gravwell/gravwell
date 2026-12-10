@@ -109,7 +109,7 @@ var idPattern = regexp.MustCompile(`^` + idChars + `$`)
 
 // localRef matches a reference to a paint server in the same document, which is the only
 // kind allowed: url(#name), with optional whitespace and quoting.
-var localRef = regexp.MustCompile(`^url\(\s*['"]?#(` + idChars + `)['"]?\s*\)$`)
+var localRef = regexp.MustCompile(`(?i)^url\(\s*['"]?#(` + idChars + `)['"]?\s*\)$`)
 
 // canonicalNames restores the spelling of the SVG names that are camel case.
 //
@@ -205,6 +205,9 @@ func Sanitize(raw string) (svg string, ok bool) {
 	var sb strings.Builder
 	var depth, skip int
 	var shapes int
+	// open is the stack of kept elements, so text can be kept only directly inside a
+	// title or desc
+	var open []string
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -231,11 +234,13 @@ func Sanitize(raw string) (svg string, ok bool) {
 				writeIconAttrs(&sb, t.Attr, true, prefix)
 				sb.WriteString(`>`)
 				depth++
+				open = append(open, name)
 				continue
 			}
 			switch name {
-			case `title`, `desc`, `g`, `defs`, `lineargradient`, `radialgradient`, `stop`:
-				// structure and paint, not something that draws on its own
+			case `svg`, `title`, `desc`, `g`, `defs`, `lineargradient`, `radialgradient`, `stop`:
+				// structure and paint, not something that draws on its own.  A nested
+				// svg is a container, an icon that is only empty svgs draws nothing.
 			default:
 				shapes++
 			}
@@ -243,6 +248,7 @@ func Sanitize(raw string) (svg string, ok bool) {
 			writeIconAttrs(&sb, t.Attr, false, prefix)
 			sb.WriteString(`>`)
 			depth++
+			open = append(open, name)
 		case xml.EndElement:
 			if skip > 0 {
 				skip--
@@ -252,12 +258,15 @@ func Sanitize(raw string) (svg string, ok bool) {
 				continue
 			}
 			depth--
+			open = open[:len(open)-1]
 			sb.WriteString(`</` + canonical(strings.ToLower(t.Name.Local)) + `>`)
 		case xml.CharData:
 			// text only survives inside a title or desc, and only as escaped text.
 			// Everything else in an icon is attributes.
-			if skip == 0 && depth > 0 {
-				sb.WriteString(html.EscapeString(string(t)))
+			if skip == 0 && len(open) > 0 {
+				if top := open[len(open)-1]; top == `title` || top == `desc` {
+					sb.WriteString(html.EscapeString(string(t)))
+				}
 			}
 		}
 		// comments, processing instructions and directives are simply never emitted
@@ -300,7 +309,12 @@ func writeIconAttrs(sb *strings.Builder, attrs []xml.Attr, root bool, prefix str
 		// a paint may name a paint server, and that is the one place a url() is allowed.
 		// Only a reference into this same icon: anything else, in particular a url()
 		// pointing at another origin, is dropped rather than followed.
-		if paintAttrs[name] && strings.Contains(a.Value, `url(`) {
+		//
+		// CSS function names are case insensitive and may be written with escapes, so
+		// URL( and u\72l( are url( as far as a browser is concerned.  A paint has no use
+		// for an escape, so one with a backslash is treated as a reference too, and
+		// dropped unless it is a plain local one.
+		if paintAttrs[name] && (strings.Contains(strings.ToLower(a.Value), `url(`) || strings.Contains(a.Value, `\`)) {
 			if m := localRef.FindStringSubmatch(strings.TrimSpace(a.Value)); m != nil {
 				sb.WriteString(` ` + canonical(name) + `="url(#` + prefix + m[1] + `)"`)
 			}
