@@ -777,9 +777,12 @@ func build() action.Pair {
 			// carry over the parts of a rebuild/repack that do not have fields of their own
 			if priorKBR != nil {
 				kbr.Description = types.NewOptional(priorKBR.Description)
-				kbr.MinVersion = priorKBR.MinVersion
-				// stored KBRs use all zeroes for "no maximum"; the input expects it omitted instead
-				if priorKBR.MaxVersion.Enabled() {
+				// Validate refuses pre-6.0 bounds, so drop them (and let MinVersion default) instead.
+				// Stored KBRs use all zeroes for "no maximum"; the input expects it omitted instead.
+				if priorKBR.MinVersion.Major >= 6 {
+					kbr.MinVersion = priorKBR.MinVersion
+				}
+				if priorKBR.MaxVersion.Major >= 6 {
 					kbr.MaxVersion.Set(priorKBR.MaxVersion)
 				}
 				if priorKBR.Banner != "" {
@@ -788,6 +791,7 @@ func build() action.Pair {
 				if priorKBR.Cover != "" {
 					kbr.Cover.Set(priorKBR.Cover)
 				}
+				kbr.ScheduledScripts = priorKBR.ScheduledScripts
 				kbr.Dependencies = priorKBR.Dependencies
 				kbr.ConfigMacros = priorKBR.ConfigMacros
 				kbr.AutomationDeployRules = priorKBR.AutomationDeployRules
