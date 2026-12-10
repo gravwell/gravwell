@@ -18,7 +18,7 @@
 //	C -> S  clientHello     version, client nonce, ingester UUID and class
 //	S -> C  serverChallenge server nonce and the server's proof
 //	C -> S  clientResponse  the client's proof
-//	S -> C  authResult      accepted or not
+//	S -> C  authResult      accepted or not, and when accepted a proof of the verdict
 //
 // Authentication is mutual.  The server proves knowledge of the token first, so a client
 // that has been pointed at an impostor never hands over a proof of its own, which is the
@@ -27,6 +27,24 @@
 // at its sender, and both cover the whole handshake, so a client cannot claim an identity
 // other than the one it authenticated with.  Both nonces are fresh per connection, so a
 // captured proof is worthless on any other connection.
+//
+// # After the handshake
+//
+// A proof on its own only shows that somebody holding the token answered this exchange.
+// It does not show that the endpoint the client is talking to is that somebody: the
+// server answers any hello with a valid proof, so an endpoint without the token can pass
+// the client's hello to the real server and hand the answer back, then claim the verdict
+// and start calling methods itself.  Nothing in a challenge/response over a plaintext
+// transport can stop the relay, so the handshake instead derives a key for each direction
+// from the token and both nonces, and everything after the handshake is bound to it:
+//
+//   - the verdict carries a proof of its own, so only the token holder can say "accepted"
+//   - every frame carries a per-direction sequence number and an HMAC over that number
+//     and the frame, so a frame cannot be injected, replayed, reordered or moved to the
+//     other direction or to another connection
+//
+// An endpoint that relays the handshake can therefore read the session, which it could on
+// a ws:// connection anyway, and can cut it off, but it cannot say anything in it.
 //
 // # What this does not protect against
 //
@@ -57,7 +75,11 @@ import (
 const (
 	// ProtocolVersion is the wire version.  A mismatch is refused at the hello rather
 	// than risking a subtly different handshake on either side.
-	ProtocolVersion int = 1
+	//
+	// Version 2 authenticates the verdict and every frame after the handshake.  A version
+	// 1 peer is refused rather than accommodated: its frames carry no MAC, and accepting
+	// them is the relay this version exists to close.
+	ProtocolVersion int = 2
 
 	// DefaultPath is the route the handler is expected to be mounted on.
 	DefaultPath string = `/api/dynamic/rpc` // TODO FIXME - figure out where this should actually live
@@ -74,9 +96,28 @@ const (
 
 	// the two proof labels keep the directions distinct.  Without them the server's
 	// proof and the client's proof would be the same value and either side could simply
-	// reflect what it was given.
-	serverProofLabel string = `gravwell dynamic rpc server proof v1`
-	clientProofLabel string = `gravwell dynamic rpc client proof v1`
+	// reflect what it was given.  The version is in the label so a proof made for one
+	// version is never accepted by another.
+	serverProofLabel string = `gravwell dynamic rpc server proof v2`
+	clientProofLabel string = `gravwell dynamic rpc client proof v2`
+
+	// resultProofLabel covers the verdict.  Without it an endpoint that relayed the
+	// handshake could assert "accepted" itself.
+	resultProofLabel string = `gravwell dynamic rpc result proof v2`
+
+	// one key per direction, so a frame captured going one way cannot be played back the
+	// other way
+	clientKeyLabel string = `gravwell dynamic rpc client to server key v2`
+	serverKeyLabel string = `gravwell dynamic rpc server to client key v2`
+
+	// frameHeaderLen is the sequence number and MAC in front of every frame's body.
+	frameHeaderLen int = 8 + sha256.Size
+
+	// handshakeMaxPayload caps each handshake message.  They are a few hundred bytes at
+	// most, and the server reads the hello before anyone has proven anything, so the
+	// session's limit, sized for configurations, would let any peer that can reach the
+	// route make it buffer and decode megabytes per connection.
+	handshakeMaxPayload int = 16 * 1024
 )
 
 var (
@@ -88,6 +129,7 @@ var (
 	ErrUnknownMethod   = errors.New("unknown method")
 	ErrSessionClosed   = errors.New("session is closed")
 	ErrDuplicateMethod = errors.New("method already registered")
+	ErrBadFrame        = errors.New("frame failed authentication")
 )
 
 // clientHello opens the handshake.  The identity it carries is unauthenticated at this
@@ -116,6 +158,9 @@ type clientResponse struct {
 type authResult struct {
 	OK    bool
 	Error string `json:",omitempty"`
+	// Proof is set on an acceptance only.  A rejection carries none, there is nothing an
+	// impostor gains by forging one.
+	Proof []byte `json:",omitempty"`
 }
 
 // proof computes one side's challenge response.
@@ -130,6 +175,57 @@ func proof(token, label string, clientNonce, serverNonce []byte, id uuid.UUID, c
 	writeChunk(mac, serverNonce)
 	writeChunk(mac, id[:])
 	writeChunk(mac, []byte(class))
+	return mac.Sum(nil)
+}
+
+// sessionKeys are the two keys a session authenticates its frames with.  send is the key
+// for this end's direction and recv the peer's, so the two ends hold the same pair the
+// other way around.
+type sessionKeys struct {
+	send, recv []byte
+}
+
+// deriveKeys computes both directions' keys for a handshake.  They are computed exactly
+// the way a proof is, under labels of their own, so they inherit the same binding to the
+// token, both nonces and the identity.
+func deriveKeys(token string, clientNonce, serverNonce []byte, id uuid.UUID, class string, client bool) sessionKeys {
+	c2s := proof(token, clientKeyLabel, clientNonce, serverNonce, id, class)
+	s2c := proof(token, serverKeyLabel, clientNonce, serverNonce, id, class)
+	if client {
+		return sessionKeys{send: c2s, recv: s2c}
+	}
+	return sessionKeys{send: s2c, recv: c2s}
+}
+
+// sealFrame prefixes a frame body with its sequence number and the MAC over both.
+func sealFrame(key []byte, seq uint64, body []byte) []byte {
+	out := make([]byte, frameHeaderLen, frameHeaderLen+len(body))
+	binary.BigEndian.PutUint64(out[:8], seq)
+	copy(out[8:frameHeaderLen], frameMAC(key, out[:8], body))
+	return append(out, body...)
+}
+
+// openFrame checks a frame against the sequence number it has to carry and returns its
+// body.  Any frame that is short, out of order or carries the wrong MAC is refused the
+// same way, there is nothing to learn from which check it failed.
+func openFrame(key []byte, seq uint64, frame []byte) (body []byte, err error) {
+	if len(frame) < frameHeaderLen {
+		return nil, ErrBadFrame
+	}
+	body = frame[frameHeaderLen:]
+	if !hmac.Equal(frameMAC(key, frame[:8], body), frame[8:frameHeaderLen]) {
+		return nil, ErrBadFrame
+	}
+	if binary.BigEndian.Uint64(frame[:8]) != seq {
+		return nil, ErrBadFrame
+	}
+	return body, nil
+}
+
+func frameMAC(key, seq, body []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(seq)
+	mac.Write(body)
 	return mac.Sum(nil)
 }
 
