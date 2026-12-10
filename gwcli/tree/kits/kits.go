@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -825,6 +826,16 @@ func build() action.Pair {
 					return 0, "", fmt.Errorf("failed to download local copy: %w", err)
 				}
 				defer dlresp.Body.Close()
+				// DownloadRequest does not turn bad statuses into errors
+				if dlresp.StatusCode != http.StatusOK {
+					clilog.Writer.Warn("failed to download local copy",
+						log.KV("stage", "issue dl request"),
+						log.KV("status", dlresp.Status),
+						log.KV("kit ID", resp.ID))
+					f.Close()
+					os.Remove(pth) // don't leave an empty file in place of the kit
+					return 0, "", fmt.Errorf("failed to download local copy: %v", dlresp.Status)
+				}
 				if _, err := io.Copy(f, dlresp.Body); err != nil {
 					clilog.Writer.Warn("failed to download local copy",
 						log.KVErr(err),
