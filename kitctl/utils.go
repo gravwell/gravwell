@@ -12,8 +12,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 
-	"github.com/gravwell/gravwell/v3/client/types/kits"
+	"github.com/gravwell/gravwell/v4/client/types/kits"
 )
 
 func readManifest() (kits.Manifest, error) {
@@ -29,7 +30,16 @@ func readManifest() (kits.Manifest, error) {
 	return mf, nil
 }
 
+// writeManifest writes mf to the MANIFEST file in the working directory. It
+// leaves out the item details (see kits.ClearItemDetails): pack sets them again
+// from the item files, and they would go stale in the working copy as the item
+// files are edited.
 func writeManifest(mf kits.Manifest) error {
+	// mf.Items may share its array with the caller, such as a kit reader.
+	mf.Items = slices.Clone(mf.Items)
+	for i := range mf.Items {
+		kits.ClearItemDetails(&mf.Items[i])
+	}
 	// And write the MANIFEST back out onto disk
 	mb, err := json.MarshalIndent(mf, "", "	")
 	if err != nil {
