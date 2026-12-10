@@ -56,7 +56,7 @@ type Config struct {
 	// OAuth 2.0 service app authentication, mutually exclusive with Token
 	Client_ID        string
 	Private_Key      string `json:"-" dynamic:"secret"` // Okta JWK JSON or RSA PEM - DO NOT send this when marshalling
-	Private_Key_File string `json:"-"`                  // a file holding the key, mutually exclusive with Private_Key - DO NOT send this when marshalling
+	Private_Key_File string `json:"-" dynamic:"local"`  // a file holding the key, mutually exclusive with Private_Key; a local file path, so never settable remotely - DO NOT send this when marshalling
 	Private_Key_ID   string // optional, overrides the JWK kid
 
 	parsed *parsedKey // the key Verify loaded from Private_Key or Private_Key_File, read and parsed once
@@ -240,8 +240,18 @@ func (c *Config) verifyAuth() error {
 
 // isOktaDomain reports whether d is an org host under one of the Okta parent domains.
 // Matching on a leading dot rejects look-alike hosts such as example-notokta.com.
+//
+// d has to be a bare host name.  It is pasted after https:// to build every request URL,
+// so a path, query, fragment, userinfo or port in it would move the request to whatever
+// host comes before that part while the suffix still matched: evil.example/.okta.com
+// sends the token to evil.example.
 func isOktaDomain(d string) bool {
 	d = strings.ToLower(d)
+	for _, r := range d {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.') {
+			return false
+		}
+	}
 	for _, sfx := range oktaDomainSuffixes {
 		if strings.HasSuffix(d, sfx) {
 			return true

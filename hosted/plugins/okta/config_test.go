@@ -12,6 +12,8 @@ import (
 	"github.com/gravwell/gravwell/v4/hosted"
 	"github.com/gravwell/gravwell/v4/hosted/configtest"
 	"github.com/gravwell/gravwell/v4/ingest/config"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
+	"uuid"
 )
 
 func TestConfig_Verify(t *testing.T) {
@@ -216,6 +218,14 @@ func TestIsOktaDomain(t *testing.T) {
 		{"example.okta.com.evil.com", false},
 		{"login.example.com", false},
 		{"", false},
+		// the suffix still matches, but the URL built from it points somewhere else
+		{"evil.example/.okta.com", false},
+		{"10.1.2.3:8443/.okta.com", false},
+		{"evil.example?.okta.com", false},
+		{"evil.example#.okta.com", false},
+		{"u:p@evil.example/.okta.com", false},
+		{"example.okta.com:8443", false},
+		{"evil.example\\.okta.com", false},
 	}
 	for _, tt := range tests {
 		if got := isOktaDomain(tt.domain); got != tt.want {
@@ -631,5 +641,36 @@ func TestConfig_UserIntervals(t *testing.T) {
 		if err := cfg.Verify(); err == nil || !strings.Contains(err.Error(), field) {
 			t.Errorf("%q: got %v, want %s refused", in, err, field)
 		}
+	}
+}
+
+// TestPrivateKeyFileIsLocalOnly checks Private-Key-File is never offered to, or accepted
+// from, the webserver.  It names a file on the runner host, so a remote definition could
+// otherwise point it at any file there; a remote key goes in Private-Key instead.
+func TestPrivateKeyFileIsLocalOnly(t *testing.T) {
+	var n dynamic.NopManager
+	if err := n.RegisterKind(`Okta`, true, Config{}); err != nil {
+		t.Fatal(err)
+	}
+	var offered bool
+	for _, v := range n.Kinds()[0].Variables {
+		switch v.Name {
+		case `Private-Key-File`:
+			t.Fatal("Private-Key-File is advertised to the webserver")
+		case `Private-Key`:
+			offered = true
+		}
+	}
+	if !offered {
+		t.Fatal("Private-Key, the remote way to supply a key, is not advertised")
+	}
+	rd, err := dynamic.MapRunnerDefinition(`Okta`, `prod`, Config{Domain: `example.okta.com`, Client_ID: `id`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd.UUID = uuid.New()
+	rd.Variables = append(rd.Variables, dynamic.Variable{Name: `Private-Key-File`, Type: `string`, Value: `/etc/shadow`})
+	if err = n.Validate(rd); err == nil {
+		t.Fatal("a remote definition setting Private-Key-File was accepted")
 	}
 }

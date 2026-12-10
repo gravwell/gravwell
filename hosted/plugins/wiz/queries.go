@@ -293,6 +293,11 @@ type source struct {
 	query   string
 	tsField string
 
+	// overridden says query came from a Query-Override file rather than from this
+	// package.  Only a built in query is ever logged: an override is whatever file the
+	// path named, and its contents are the operator's to read, not the log's.
+	overridden bool
+
 	// which pagination/filter variables the query document declares.
 	hasFirst bool
 	hasAfter bool
