@@ -262,7 +262,7 @@ func (c *Client) ListKitBuildHistory(opts types.QueryOptions) (hist types.KitBui
 	return c.post[types.QueryOptions, types.KitBuildRequestListResponse](LIST_KIT_BUILD_REQUESTS_URL, &opts)
 }
 
-// DeleteKitBuildHistory deletes a build history entry for the given ID e.g. "io.gravwell.foo"
-func (c *Client) DeleteKitBuildHistory(id string) error {
-	return c.delete(kitBuildRequestsIdUrl(id))
+// DeleteKitBuildHistory deletes the build history entry with the given build request ID (not KitID).
+func (c *Client) DeleteKitBuildHistory(buildID string) error {
+	return c.delete(kitBuildRequestsIdUrl(buildID))
 }
