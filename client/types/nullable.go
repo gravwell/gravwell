@@ -16,6 +16,10 @@ import (
 // unchanged", Nullable is for response fields that are required but nullable
 // per the API spec (ex: AssetCommonFields.DeletedAt). The key is always
 // emitted, and null represents "no value" rather than the field being missing.
+//
+// Nullable is also for a nullable property of a schema that requests and
+// responses share (NULL-DESIGN rule N11), where the property is required and
+// null means the same on both sides (ex: RangeTimeframe.Timezone).
 type Nullable[T any] struct {
 	value T
 	valid bool
