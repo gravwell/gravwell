@@ -750,7 +750,7 @@ func build() action.Pair {
 				clilog.GetFlag(err)
 				if appendEmbedded {
 					embed = append(embed, priorKBR.EmbeddedItems...)
-				} else {
+				} else if len(embed) == 0 {
 					embed = priorKBR.EmbeddedItems
 				}
 			}
