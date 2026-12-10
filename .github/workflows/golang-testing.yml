@@ -149,7 +149,7 @@ jobs:
         go test -v ./ingest/config
         go test -v ./ingest/log
         go test -v ./timegrinder
-        go test -v ./filewatch
+        go test -v -race ./filewatch
         go test -v ./hosted/...
         go test -v ./ingesters/utils/...
         go test -v ./ingesters/kafka_consumer
