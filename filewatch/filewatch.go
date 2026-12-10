@@ -60,6 +60,7 @@ type WatchManager struct {
 	logger     ingest.IngestLogger
 	ctx        context.Context
 	cancel     context.CancelFunc
+	wmPlatform //New-File-Delay and Close-Inactive, windows only
 }
 
 type WatchConfig struct {
@@ -490,6 +491,8 @@ func (wm *WatchManager) routine(errch chan error) {
 	defer tckr.Stop()
 	mkdirTicker := time.NewTicker(newDirTickInterval)
 	defer mkdirTicker.Stop()
+	houseC, houseStop := wm.houseTicker()
+	defer houseStop()
 
 watchRoutine:
 	for {
@@ -519,7 +522,7 @@ watchRoutine:
 				break watchRoutine
 			}
 			if evt.Op == fsnotify.Create {
-				fi, err := os.Stat(evt.Name)
+				fi, err := statEntry(evt.Name)
 				if err != nil {
 					continue
 				}
@@ -541,7 +544,7 @@ watchRoutine:
 							continue
 						}
 					}
-				} else {
+				} else if !wm.deferNewFile(evt.Name) {
 					// one filter can fail while others start, so log both
 					ok, err := wm.watchNewFile(evt.Name)
 					if err != nil {
@@ -552,16 +555,18 @@ watchRoutine:
 					}
 				}
 			} else if evt.Op == fsnotify.Remove {
+				wm.dropPending(evt.Name)
 				// Try to remove it in case this was a directory we're watching
 				if err := wm.Remove(evt.Name); err != nil {
 					wm.logger.Error("error when trying to unwatch potential removed directory", log.KV("path", evt.Name), log.KVErr(err))
 				}
-				if ok, err := wm.deleteWatchedFile(evt.Name); err != nil {
+				if ok, err := wm.removedFile(evt.Name); err != nil {
 					wm.logger.Error("failed to stop watching file", log.KV("path", evt.Name), log.KVErr(err))
 				} else if ok {
 					wm.logger.Info("stopped watching file", log.KV("path", evt.Name))
 				}
 			} else if evt.Op == fsnotify.Rename {
+				wm.pendingRenamed(evt.Name)
 				// a directory moved away sends only a Rename
 				if err := wm.Remove(evt.Name); err != nil {
 					wm.logger.Error("error when trying to unwatch potential moved directory", log.KV("path", evt.Name), log.KVErr(err))
@@ -571,7 +576,7 @@ watchRoutine:
 				}
 			} else if evt.Op == fsnotify.Write {
 				// write event: start any follower that is missing, e.g. one whose filter failed earlier
-				if !wm.fman.fullyFollowed(evt.Name) {
+				if !wm.isPending(evt.Name) && !wm.fman.fullyFollowed(evt.Name) {
 					ok, err := wm.fman.LoadFile(evt.Name)
 					if err != nil {
 						wm.logger.Error("failed to watch file", log.KV("path", evt.Name), log.KVErr(err))
@@ -585,6 +590,9 @@ watchRoutine:
 			if err := wm.fman.FlushStates(); err != nil {
 				wm.logger.Error("failed to flush states", log.KVErr(err))
 			}
+			wm.minuteTick()
+		case <-houseC:
+			wm.housekeeping()
 		case <-mkdirTicker.C:
 			// Scan all the removed directories and see if they got recreated
 			if err := wm.scanRemoved(); err != nil {
