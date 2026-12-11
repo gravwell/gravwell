@@ -187,7 +187,7 @@ type StartSearchRequest struct {
 	// Timeframe is the range to search, evaluated when the search starts. It cannot be
 	// sent together with SearchStart, SearchEnd or Preview. Use either Timeframe or
 	// those fields.
-	Timeframe *Timeframe `json:",omitempty"`
+	Timeframe Optional[Timeframe] `json:",omitzero"`
 	// Sharing parameters
 	GIDs   []int32
 	Global bool
@@ -462,7 +462,7 @@ type SearchLaunchInfo struct {
 
 	// Timeframe is the Timeframe the search was launched with, as sent. Null if the
 	// launch did not send one.
-	Timeframe *Timeframe
+	Timeframe Nullable[Timeframe]
 }
 
 // HasNoExpiration reports whether the search has no expiration.

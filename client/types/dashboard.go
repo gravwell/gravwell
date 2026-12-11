@@ -125,7 +125,7 @@ type DashboardSearchLaunchRequest struct {
 	// SearchTimeframes wins over every other timeframe, keyed by Searches key.
 	SearchTimeframes map[string]Timeframe `json:",omitempty"`
 	// Timeframe applies where there is no entry and no TimeframeOverride.
-	Timeframe *Timeframe `json:",omitempty"`
+	Timeframe Optional[Timeframe] `json:",omitzero"`
 	// Variables supplies values for template variables, keyed by the full variable name
 	// including the %% prefix and postfix (e.g. "%%IP%%"). Values apply dashboard-wide.
 	Variables map[string]string `json:",omitempty"`

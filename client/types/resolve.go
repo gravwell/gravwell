@@ -16,13 +16,13 @@ import (
 
 // RangeTimeframe is a timeframe with a start and an end, each a datemath string
 // like NOW-1h or an absolute time. Timezone is the IANA zone to show the range in.
-// It does not change which instants Start and End mean. Nil means each viewer's own
-// zone is used, and it is written as null.
+// It does not change which instants Start and End mean. Null means each viewer's own
+// zone is used.
 type RangeTimeframe struct {
 	Kind     TimeframeKind
 	Start    string
 	End      string
-	Timezone *string
+	Timezone Nullable[string]
 }
 
 // TimeframeKind is the discriminator for a timeframe. A RangeTimeframe's Kind is
@@ -41,10 +41,10 @@ type Timeframe struct {
 	Kind     TimeframeKind
 	Start    string
 	End      string
-	Timezone *string
+	Timezone Nullable[string]
 }
 
-// MarshalJSON writes a range with all four fields, Timezone as null when nil, and a
+// MarshalJSON writes a range with all four fields, and a
 // preview or an empty Kind as only Kind. An unknown Kind is an error.
 func (tf Timeframe) MarshalJSON() ([]byte, error) {
 	switch tf.Kind {
@@ -64,7 +64,7 @@ func (tf Timeframe) Range() (RangeTimeframe, bool) {
 
 // ResolveTimeRangeRequest is the body of a request to resolve a timeframe.
 type ResolveTimeRangeRequest struct {
-	Timeframe *RangeTimeframe
+	Timeframe RangeTimeframe
 }
 
 // ResolveTimeRangeStatus is the discriminator for ResolveTimeRangeResponse.
