@@ -932,28 +932,74 @@ func TestCloseInactiveSkipsBlockedFollower(t *testing.T) {
 	checkOnce(t, lh.traceLH, map[string]int{"s": 5, "f": 10})
 }
 
-// TestClosedFileGrowsUnderOpenWriter resumes a closed file that its writer still holds open; the directory listing's
-// size lags until the writer closes, and must not be mistaken for a truncation
-func TestClosedFileGrowsUnderOpenWriter(t *testing.T) {
-	lh := newTraceLH()
-	dir, w := startTestWatcher(t, lh, func(w *WatchManager) { w.SetCloseInactive(1500 * time.Millisecond) })
-	p := filepath.Join(dir, "svc.log")
+// heldWriterEnv runs the test binary as a writer in its own process, as an application holding its log would be
+const heldWriterEnv = "FILEWATCH_HELD_WRITER"
+
+// TestHeldWriterHelper is the writer process: it holds the file open, appends a batch each time a go file appears,
+// and exits once the stop file appears
+func TestHeldWriterHelper(t *testing.T) {
+	p := os.Getenv(heldWriterEnv)
+	if p == "" {
+		t.Skip("only runs as a helper process")
+	}
 	fout, err := createDeletableFile(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fout.Close()
-	for i := 0; i < 200; i++ {
-		fmt.Fprintf(fout, "a-%d\n", i)
+	for batch := 0; ; batch++ {
+		for {
+			if _, err := os.Stat(p + ".stop"); err == nil {
+				return
+			}
+			if err := os.Remove(fmt.Sprintf("%s.go%d", p, batch)); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		for i := 0; i < 20; i++ {
+			fmt.Fprintf(fout, "b%d-%d\n", batch, i)
+		}
 	}
-	waitWithin(t, 5*time.Second, "first lines", func() bool { return lh.count() == 200 })
-	waitWithin(t, 5*time.Second, "inactive close", func() bool { return w.Followers() == 0 })
-	for i := 0; i < 20; i++ {
-		fmt.Fprintf(fout, "b-%d\n", i)
+}
+
+// TestInactiveFileStillHeldByWriter leaves a file open while another process holds it: appends through a held
+// handle may raise no change event, so a closed follower would miss them. Once the writer lets go, it is closed
+func TestInactiveFileStillHeldByWriter(t *testing.T) {
+	lh := newTraceLH()
+	dir, w := startTestWatcher(t, lh, func(w *WatchManager) { w.SetCloseInactive(1500 * time.Millisecond) })
+	p := filepath.Join(dir, "svc.log")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	waitWithin(t, 3*tickInterval, "lines after reopen", func() bool { return lh.missing("b", 20) == 0 })
-	time.Sleep(500 * time.Millisecond)
-	checkOnce(t, lh, map[string]int{"a": 200, "b": 20})
+	cmd := exec.Command(self, "-test.run=^TestHeldWriterHelper$")
+	cmd.Env = append(os.Environ(), heldWriterEnv+"="+p)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		os.WriteFile(p+".stop", nil, 0640)
+		cmd.Wait()
+	}
+	defer stop()
+	batch := func(n int) {
+		if err := os.WriteFile(fmt.Sprintf("%s.go%d", p, n), nil, 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch(0)
+	waitWithin(t, 10*time.Second, "first batch", func() bool { return lh.missing("b0", 20) == 0 })
+	time.Sleep(3 * time.Second) //idle past Close-Inactive, but still held by the writer
+	if n := w.Followers(); n != 1 {
+		t.Fatalf("%d followers, want the held file still followed", n)
+	}
+	batch(1)
+	waitWithin(t, 3*tickInterval, "second batch", func() bool { return lh.missing("b1", 20) == 0 })
+	stop()
+	waitWithin(t, 5*time.Second, "close once the writer let go", func() bool { return w.Followers() == 0 })
+	time.Sleep(300 * time.Millisecond)
+	checkOnce(t, lh, map[string]int{"b0": 20, "b1": 20})
 }
 
 // TestPendingFileHeldOpen holds a new file open while New-File-Delay runs out; its listing size can stay 0 until the

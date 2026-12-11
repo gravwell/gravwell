@@ -183,8 +183,8 @@ func (f *FilterManager) CloseInactive() {
 		f.closedByPath = map[string][]*closedFile{}
 	}
 	for k, flw := range f.followers {
-		if flw.Deleted() || flw.IdleDuration() < f.closeInactive || !flw.claimForClose() {
-			continue //PruneDeleted handles deleted files, a busy one is closed next time
+		if flw.Deleted() || flw.IdleDuration() < f.closeInactive || flw.openElsewhere() || !flw.claimForClose() {
+			continue //PruneDeleted handles deleted files; one still held by its writer or busy waits
 		}
 		if st, ok := f.states[k]; ok {
 			cf := &closedFile{key: k, id: flw.FileId(), state: st, seen: k.FilePath}
@@ -391,13 +391,19 @@ func readRest(lg ingest.IngestLogger, j drainJob) {
 		lg.Warn("failed to open rotated file", log.KV("path", p), log.KVErr(err))
 		return
 	}
-	//nothing more is coming under a followed name, so take a last partial line too, once the writer has gone quiet
+	//nothing more is coming under a followed name, so take a last partial line too, once the writer has gone quiet.
+	//Server 2016 doesn't update the write time while the writer holds the file, so watch the size
+	last := int64(-1)
 	for try := 0; err == nil && try < drainIdleTries; try++ {
-		if err = fl.processLines(false, false, false); err == nil && time.Since(fl.lastFileModTime()) < maxIdleCloseTime {
-			time.Sleep(maxIdleCloseTime)
-			continue
+		if err = fl.processLines(false, false, false); err != nil {
+			break
 		}
-		break
+		sz := fl.fileSize()
+		if atomic.LoadInt64(fl.state) >= sz || sz == last {
+			break //no partial line (the state only passes whole lines), or the file didn't grow for a whole wait
+		}
+		last = sz
+		time.Sleep(maxIdleCloseTime)
 	}
 	if err == nil {
 		err = fl.processLines(false, true, false)

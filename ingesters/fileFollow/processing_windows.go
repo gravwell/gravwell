@@ -14,6 +14,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -143,7 +146,12 @@ func (m *mainService) closeBeforeCancel(cancel context.CancelFunc) {
 	case <-time.After(shutdownGrace):
 		errorout("shutdown still running after %v, cancelling pending writes", shutdownGrace)
 		cancel()
-		<-done
+		select {
+		case <-done:
+		case <-time.After(stuckDumpAfter):
+			dumpStacks()
+			<-done
+		}
 	}
 	cancel()
 }
@@ -152,7 +160,7 @@ func (m *mainService) shutdown() error {
 	var rerr error
 	if err := m.wtchr.Close(); err != nil {
 		//keep going like the linux ingester, so buffered entries still reach the indexer
-		rerr = fmt.Errorf("Failed to close the file watcher: %v", err)
+		rerr = fmt.Errorf("Failed to close the file watcher: %s", summarizeCancelled(err.Error()))
 		errorout("%s", rerr)
 	}
 	if m.igst != nil {
@@ -481,4 +489,37 @@ func relayContextChannel(ctx context.Context) (qc chan os.Signal) {
 		close(c)
 	}(qc, ctx)
 	return
+}
+
+// summarizeCancelled counts the "context canceled" errors followers return once pending writes are cancelled at
+// shutdown, which the file watcher joins into one message per follower
+func summarizeCancelled(msg string) string {
+	var n int
+	var other []string
+	for _, p := range strings.Split(msg, " : ") {
+		if p = strings.TrimSpace(p); p == context.Canceled.Error() {
+			n++
+		} else if p != "" {
+			other = append(other, p)
+		}
+	}
+	if n > 0 {
+		other = append(other, fmt.Sprintf("%d followers stopped with writes cancelled", n))
+	}
+	return strings.Join(other, " : ")
+}
+
+// stuckDumpAfter is how long shutdown may run after cancelling before we record where it is stuck
+const stuckDumpAfter = 30 * time.Second
+
+// dumpStacks writes every goroutine's stack to a file and logs where, so a stuck shutdown can be diagnosed
+func dumpStacks() {
+	buf := make([]byte, 8<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	p := filepath.Join(os.TempDir(), fmt.Sprintf("%s-stuck-%d.txt", serviceName, time.Now().Unix()))
+	if err := os.WriteFile(p, buf, 0600); err != nil {
+		errorout("shutdown still running after cancelling, failed to save goroutine stacks: %v", err)
+		return
+	}
+	errorout("shutdown still running %v after cancelling pending writes, goroutine stacks saved to %s", stuckDumpAfter, p)
 }

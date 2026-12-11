@@ -131,7 +131,7 @@ func createDeletableFile(fpath string) (*os.File, error) {
 
 	shared := uint32(syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE | syscall.FILE_SHARE_DELETE)
 	h, err := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE, shared,
-		attrib, syscall.CREATE_NEW|syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0)
+		attrib, syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0) //CREATE_NEW|OPEN_ALWAYS was TRUNCATE_EXISTING
 	if err != nil {
 		if os.IsNotExist(err) {
 			err = os.ErrNotExist
@@ -170,6 +170,30 @@ func (f *follower) leaveRead() {
 // looks idle, and closing it would wait on that read while holding the manager lock
 func (f *follower) claimForClose() bool {
 	return f.phase.CompareAndSwap(phaseIdle, phaseClosing)
+}
+
+const fileProcessIdsUsingFileInformation = 47 //FILE_INFORMATION_CLASS, not in x/sys
+
+// openElsewhere reports whether another process has the file open, asked through our own handle. Close-Inactive
+// leaves such files alone: a writer holding a file open may append without any change event reaching us
+func (f *follower) openElsewhere() bool {
+	if f.fin == nil {
+		return false
+	}
+	var buf [8 + 8*32]byte //FILE_PROCESS_IDS_USING_FILE_INFORMATION: a count, then pointer-sized IDs
+	var iosb windows.IO_STATUS_BLOCK
+	if err := windows.NtQueryInformationFile(windows.Handle(f.fin.Fd()), &iosb, &buf[0], uint32(len(buf)),
+		fileProcessIdsUsingFileInformation); err != nil {
+		return err == windows.STATUS_INFO_LENGTH_MISMATCH //more holders than fit is still someone else
+	}
+	self := uint64(os.Getpid())
+	n := binary.LittleEndian.Uint32(buf[0:])
+	for i := uint32(0); i < n && 8+8*(i+1) <= uint32(len(buf)); i++ {
+		if binary.LittleEndian.Uint64(buf[8+8*i:]) != self {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseIfDeleted closes our handle once the file goes delete-pending, after reading what is left,
