@@ -217,10 +217,10 @@ func (c *Client) ForceDeleteKit(id string) (err error) {
 
 // BuildKit builds a new kit. The parameter 'pbr' contains information about
 // the kit to be built, including lists of objects to include. On success, the
-// returned KitBuildResponse will contain a ID which can be used to download
+// returned KitBuildRequest is the stored record of the build. Its ID can be used to download
 // the kit via the KitDownloadRequest function.
-func (c *Client) BuildKit(pbr types.KitBuildRequest) (r types.KitBuildResponse, err error) {
-	return c.post[types.KitBuildRequest, types.KitBuildResponse](kitBuildsUrl(), &pbr)
+func (c *Client) BuildKit(pbr types.KitBuildInput) (r types.KitBuildRequest, err error) {
+	return c.post[types.KitBuildInput, types.KitBuildRequest](kitBuildsUrl(), &pbr)
 }
 
 // DeleteBuildKit removes a recently-built kit.
@@ -262,7 +262,7 @@ func (c *Client) ListKitBuildHistory(opts types.QueryOptions) (hist types.KitBui
 	return c.post[types.QueryOptions, types.KitBuildRequestListResponse](LIST_KIT_BUILD_REQUESTS_URL, &opts)
 }
 
-// DeleteKitBuildHistory deletes a build history entry for the given ID e.g. "io.gravwell.foo"
-func (c *Client) DeleteKitBuildHistory(id string) error {
-	return c.delete(kitBuildRequestsIdUrl(id))
+// DeleteKitBuildHistory deletes the build history entry with the given build request ID (not KitID).
+func (c *Client) DeleteKitBuildHistory(buildID string) error {
+	return c.delete(kitBuildRequestsIdUrl(buildID))
 }
