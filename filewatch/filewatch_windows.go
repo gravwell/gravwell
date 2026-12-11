@@ -1,5 +1,4 @@
 //go:build windows
-// +build windows
 
 /*************************************************************************
  * Copyright 2026 Gravwell, Inc. All rights reserved.
@@ -15,7 +14,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/gravwell/gravwell/v3/ingest/log"
+	"github.com/gravwell/gravwell/v4/ingest/log"
 )
 
 // wmPlatform is the WatchManager state for New-File-Delay and Close-Inactive, the maps are only touched by the routine

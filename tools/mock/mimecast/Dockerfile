@@ -1,4 +1,4 @@
-FROM golang:1.26.11 AS builder
+FROM golang:1.27.5 AS builder
 
 #WORKDIR /src
 #COPY go.* ./

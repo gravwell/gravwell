@@ -1,5 +1,4 @@
 //go:build windows
-// +build windows
 
 /*************************************************************************
  * Copyright 2026 Gravwell, Inc. All rights reserved.
@@ -18,8 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gravwell/gravwell/v3/ingest"
-	"github.com/gravwell/gravwell/v3/ingest/log"
+	"github.com/gravwell/gravwell/v4/ingest/log"
 )
 
 const (
@@ -63,7 +61,7 @@ func ignoreMissing(err error) bool {
 
 // wantIDFor makes addFollower check the opened handle is still the file we looked up
 func wantIDFor(id FileId) *FileId {
-	return &id
+	return new(id)
 }
 
 // dropUnusedState forgets the empty state made for a file that vanished before we could open it, so short lived
@@ -99,7 +97,7 @@ func (f *FilterManager) RemovalOf(fpath string) removal {
 	if len(ids) == 0 {
 		return removalGone //nothing of ours was here, don't even list the directory
 	}
-	for try := 0; try < findIdTries; try++ {
+	for try := range findIdTries {
 		if try > 0 {
 			time.Sleep(findIdRetryGap)
 		}
@@ -370,13 +368,11 @@ func (f *FilterManager) startDrains(jobs []drainJob) {
 		return
 	}
 	lg := f.logger
-	f.drains.Add(1)
-	go func() {
-		defer f.drains.Done()
+	f.drains.Go(func() {
 		for _, j := range jobs {
 			readRest(lg, j)
 		}
-	}()
+	})
 }
 
 func (f *FilterManager) waitDrains() {
@@ -384,7 +380,7 @@ func (f *FilterManager) waitDrains() {
 }
 
 // readRest reads a file from its state to its end with a one-shot follower
-func readRest(lg ingest.IngestLogger, j drainJob) {
+func readRest(lg log.IngestLogger, j drainJob) {
 	p := j.cfg.FilePath
 	fl, err := NewFollower(j.cfg)
 	if err != nil {
@@ -421,7 +417,7 @@ func (f *FilterManager) findIdInDir(dir string, id FileId) (string, bool) {
 
 // lookupId lists dir once, and again only if that listing went stale while we read it, as it can mid-rotation
 func (f *FilterManager) lookupId(dir string, mtchs []string, id FileId) (string, bool) {
-	for try := 0; try < findIdTries; try++ {
+	for try := range findIdTries {
 		if try > 0 {
 			time.Sleep(findIdRetryGap)
 		}

@@ -85,7 +85,7 @@ func runTSCases(t *testing.T, endpoint, tag string, cases []tsCase) {
 		tsSearchStart, time.Now().Add(3*tsDay), len(cases), time.Minute)
 	byMarker := make(map[string]types.StringTagEntry, len(ents))
 	for _, e := range ents {
-		for _, w := range strings.Fields(string(e.Data)) {
+		for w := range strings.FieldsSeq(string(e.Data)) {
 			if strings.HasPrefix(w, "tsm") {
 				byMarker[w] = e
 			}

@@ -1,5 +1,4 @@
 //go:build windows
-// +build windows
 
 /*************************************************************************
  * Copyright 2026 Gravwell, Inc. All rights reserved.
@@ -25,7 +24,7 @@ import (
 func (h *safeTrackingLH) missing(prefix string, n int) (miss int) {
 	h.Lock()
 	defer h.Unlock()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if _, ok := h.mp[fmt.Sprintf("%s-%d", prefix, i)]; !ok {
 			miss++
 		}
@@ -146,7 +145,7 @@ type traceLH struct {
 }
 
 func newTraceLH() *traceLH {
-	return &traceLH{safeTrackingLH: safeTrackingLH{mp: map[string]time.Time{}}, seen: map[string][]string{}}
+	return &traceLH{mp: map[string]time.Time{}, seen: map[string][]string{}}
 }
 
 func (h *traceLH) HandleLog(b []byte, ts time.Time, fname string) error {
@@ -761,7 +760,7 @@ func TestRenameLookupNameReused(t *testing.T) {
 func TestRenameLookupListsOnce(t *testing.T) {
 	dir := t.TempDir()
 	fm, lh := newTestFilterManager(t, dir)
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("testx%02d", i)), nil, 0660); err != nil {
 			t.Fatal(err)
 		}
@@ -943,12 +942,12 @@ func TestClosedFileGrowsUnderOpenWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fout.Close()
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		fmt.Fprintf(fout, "a-%d\n", i)
 	}
 	waitWithin(t, 5*time.Second, "first lines", func() bool { return lh.count() == 200 })
 	waitWithin(t, 5*time.Second, "inactive close", func() bool { return w.Followers() == 0 })
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		fmt.Fprintf(fout, "b-%d\n", i)
 	}
 	waitWithin(t, 3*tickInterval, "lines after reopen", func() bool { return lh.missing("b", 20) == 0 })
@@ -966,7 +965,7 @@ func TestPendingFileHeldOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fout.Close()
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		fmt.Fprintf(fout, "a-%d\n", i)
 	}
 	waitWithin(t, 6*time.Second, "lines from a file still held open", func() bool { return lh.missing("a", 20) == 0 })

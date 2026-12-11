@@ -19,13 +19,13 @@ import (
 
 	"golang.org/x/sys/windows/svc"
 
-	"github.com/gravwell/gravwell/v3/filewatch"
-	"github.com/gravwell/gravwell/v3/ingest"
-	"github.com/gravwell/gravwell/v3/ingest/config"
-	"github.com/gravwell/gravwell/v3/ingest/processors"
-	"github.com/gravwell/gravwell/v3/ingesters/utils"
-	"github.com/gravwell/gravwell/v3/ingesters/version"
-	"github.com/gravwell/gravwell/v3/timegrinder"
+	"github.com/gravwell/gravwell/v4/filewatch"
+	"github.com/gravwell/gravwell/v4/ingest"
+	"github.com/gravwell/gravwell/v4/ingest/config"
+	"github.com/gravwell/gravwell/v4/ingest/processors"
+	"github.com/gravwell/gravwell/v4/ingesters/utils"
+	"github.com/gravwell/gravwell/v4/ingesters/version"
+	"github.com/gravwell/gravwell/v4/timegrinder"
 )
 
 const (
@@ -470,7 +470,7 @@ func (m *mainService) init(ctx context.Context) error {
 	return err
 }
 
-func debugPrint(f string, args ...interface{}) {
+func debugPrint(f string, args ...any) {
 	infoout(f, args...)
 }
 

@@ -81,7 +81,7 @@ func appendFile(t *testing.T, p, data string) {
 }
 
 func appendLines(fout *os.File, n int) error {
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if _, err := fmt.Fprintf(fout, "line %d\n", i); err != nil {
 			return err
 		}
@@ -107,7 +107,7 @@ func waitForState(t *testing.T, fm *FilterManager, key FileName, want int64) {
 	t.Helper()
 	var off int64
 	var tracked, shared bool
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		if off, tracked, shared = trackedState(fm, key); tracked && shared && off == want {
 			return
 		}
