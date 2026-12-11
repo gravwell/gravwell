@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -124,7 +125,9 @@ func uninstall() action.Pair {
 			}
 			return items, nil
 		}, scaffolddelete.Options{
-			Use:     "uninstall",
+			Use: "uninstall",
+			Long: "Uninstall one or more installed or staged kits by their unique ID (not KitID), as shown by " +
+				stylesheet.Path(true, "kits", "list") + ", or by selection.",
 			Aliases: []string{"delete", "remove"},
 			AddtlFlags: func() *pflag.FlagSet {
 				fs := &pflag.FlagSet{}
@@ -141,7 +144,8 @@ func uninstall() action.Pair {
 
 func install() action.Pair {
 	return scaffoldselect.NewSelectAction("install a staged kit",
-		"Install a kit that has been uploaded/staged, queuing it for full installation.",
+		"Install a kit that has been uploaded/staged, queuing it for full installation. "+
+			"Takes the staged kit's unique ID (not KitID), as shown by "+stylesheet.Path(true, "kits", "list")+".",
 		"kit",
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
 			all, err := addtlFlags.GetBool(scaffold.FlagNameAllData)
@@ -243,7 +247,8 @@ func upload() action.Pair {
 func pull() action.Pair {
 	return scaffoldselect.NewSelectAction(
 		"pull a kit from a remote repository",
-		"Pull a remote kit and stage it for installation in the local system.",
+		"Pull a remote kit and stage it for installation in the local system. "+
+			"Takes the remote kit's unique ID (not KitID), as shown by "+stylesheet.Path(true, "kits", "remotes")+".",
 		"kit",
 		func(addtlFlags *pflag.FlagSet) ([]multiselectlist.SelectableItem[string], error) {
 			lr, err := connection.Client.ListRemoteKits(false, types.RemoteKitListQueryOptions{})
@@ -747,7 +752,7 @@ func build() action.Pair {
 				clilog.GetFlag(err)
 				if appendEmbedded {
 					embed = append(embed, priorKBR.EmbeddedItems...)
-				} else {
+				} else if len(embed) == 0 {
 					embed = priorKBR.EmbeddedItems
 				}
 			}
@@ -850,6 +855,16 @@ func build() action.Pair {
 					return 0, "", fmt.Errorf("failed to download local copy: %w", err)
 				}
 				defer dlresp.Body.Close()
+				// DownloadRequest does not turn bad statuses into errors
+				if dlresp.StatusCode != http.StatusOK {
+					clilog.Writer.Warn("failed to download local copy",
+						log.KV("stage", "issue dl request"),
+						log.KV("status", dlresp.Status),
+						log.KV("kit ID", resp.ID))
+					f.Close()
+					os.Remove(pth) // don't leave an empty file in place of the kit
+					return 0, "", fmt.Errorf("failed to download local copy: %v", dlresp.Status)
+				}
 				if _, err := io.Copy(f, dlresp.Body); err != nil {
 					clilog.Writer.Warn("failed to download local copy",
 						log.KVErr(err),
@@ -878,9 +893,9 @@ func build() action.Pair {
 					"As embedded items cannot be selected individually, providing a new path (interactively or "+
 					"via --embedded-items) will clobber (or append to, if --"+buildFlagAppendEmbedded+" is given) existing embedded items.")
 				fs.Bool(buildFlagAppendEmbedded, false, "Only applies when --"+buildFlagRebuild+" or --"+buildFlagRepack+" are specified. "+
-					"If embedded items are specified, they will be appended to the current set instead of clobbering it.\n"+
-					"Mutually exclusive with "+buildFlagRebuild)
-				fs.String(buildFlagRepack, "", "Instead of composing a kit from scratch, build a kit based off a currently-installed kit by its (unique, not KitID) ID. "+
+					"If embedded items are specified, they will be appended to the current set instead of clobbering it.")
+				fs.String(buildFlagRepack, "", "Instead of composing a kit from scratch, build a kit based off an installed or staged kit, "+
+					"by its ID (not KitID) as shown by "+stylesheet.Path(true, "kits", "list")+". "+
 					"As embedded items cannot be selected individually, providing a path (interactively or "+
 					"via --embedded-items) will clobber (or append to, if --"+buildFlagAppendEmbedded+" is given) existing embedded items.\n"+
 					"Mutually exclusive with "+buildFlagRebuild)

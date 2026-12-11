@@ -188,6 +188,9 @@ func TestSingleWatcher(t *testing.T) {
 	}
 }
 func TestSingleWatcherBaseDirDelete(t *testing.T) {
+	if keepsDeletedNames(t) {
+		t.Skip("this Windows keeps a deleted directory's name while it is watched, so it can't be re-created at once")
+	}
 	lh := newSafeTrackingLH()
 	var err error
 	var res map[string]bool
