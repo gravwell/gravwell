@@ -118,9 +118,8 @@ func (c ClientConfig) wsURL() (r string, err error) {
 // the authenticated session.  The returned session is live, its read loop is running, and
 // the caller owns closing it.
 //
-// The context bounds the dial and the handshake.  The underlying websocket library does
-// not take a context, so cancellation is enforced with deadlines rather than by
-// interrupting a call already in flight.
+// The context bounds the dial and the handshake.  The dial, including the HTTP upgrade, is
+// run under it; the handshake that follows is enforced with deadlines on the connection.
 func Dial(ctx context.Context, cfg ClientConfig) (s *Session, err error) {
 	if cfg.Token == `` {
 		err = ErrEmptyToken
@@ -170,22 +169,29 @@ func Dial(ctx context.Context, cfg ClientConfig) (s *Session, err error) {
 	}
 	wcfg.Dialer = &net.Dialer{Timeout: dialTimeout}
 
+	// the dialer's timeout covers only the TCP and TLS connect, the upgrade request after
+	// it would otherwise wait forever on an endpoint that accepts and says nothing
+	dctx, dcf := context.WithTimeout(ctx, dialTimeout)
+	defer dcf()
 	var conn *websocket.Conn
-	if conn, err = websocket.DialConfig(wcfg); err != nil {
+	if conn, err = wcfg.DialContext(dctx); err != nil {
 		if conn != nil {
 			conn.Close()
 		}
 		err = fmt.Errorf("failed to dial %s %w", uri, err)
 		return
 	}
-	conn.MaxPayloadBytes = cfg.MaxPayloadBytes
+	// a small limit until the server has authenticated, see handshakeMaxPayload
+	conn.MaxPayloadBytes = min(handshakeMaxPayload, cfg.MaxPayloadBytes)
 
-	if err = authenticateClient(ctx, conn, cfg); err != nil {
+	var keys sessionKeys
+	if keys, err = authenticateClient(ctx, conn, cfg); err != nil {
 		conn.Close()
 		return
 	}
+	conn.MaxPayloadBytes = cfg.MaxPayloadBytes
 
-	s = newSession(conn, cfg.Handlers, lgr, cfg.ID, cfg.Class, cfg.MaxInflight, 0)
+	s = newSession(conn, cfg.Handlers, lgr, cfg.ID, cfg.Class, keys, cfg.MaxInflight, 0)
 	go s.serve()
 
 	if interval := resolvePingInterval(cfg.PingInterval); interval > 0 {
@@ -211,7 +217,11 @@ func resolvePingInterval(d time.Duration) time.Duration {
 //
 // The server proof is checked before the client sends anything derived from the token, so
 // an endpoint that cannot prove it holds the shared secret learns nothing from us.
-func authenticateClient(ctx context.Context, conn *websocket.Conn, cfg ClientConfig) (err error) {
+//
+// The verdict is checked too.  The server proof alone does not show that the endpoint is
+// the server, an endpoint without the token can relay our hello to the real one, so an
+// acceptance that does not carry the server's proof of it is refused.
+func authenticateClient(ctx context.Context, conn *websocket.Conn, cfg ClientConfig) (keys sessionKeys, err error) {
 	deadline := time.Now().Add(cfg.HandshakeTimeout)
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
 		deadline = dl
@@ -232,42 +242,46 @@ func authenticateClient(ctx context.Context, conn *websocket.Conn, cfg ClientCon
 		Class:   cfg.Class,
 	}
 	if err = websocket.JSON.Send(conn, hello); err != nil {
-		return fmt.Errorf("failed to send hello %w", err)
+		return keys, fmt.Errorf("failed to send hello %w", err)
 	}
 
 	var sc serverChallenge
 	if err = websocket.JSON.Receive(conn, &sc); err != nil {
-		return fmt.Errorf("failed to read challenge %w", err)
+		return keys, fmt.Errorf("failed to read challenge %w", err)
 	}
 	if sc.Version != ProtocolVersion {
-		return ErrBadVersion
+		return keys, ErrBadVersion
 	} else if !validNonce(sc.Nonce) {
-		return ErrBadNonce
+		return keys, ErrBadNonce
 	}
 
 	// verify the server before proving anything about ourselves
 	want := proof(cfg.Token, serverProofLabel, cnonce, sc.Nonce, cfg.ID, cfg.Class)
 	if !hmac.Equal(want, sc.Proof) {
-		return fmt.Errorf("%w, the server does not hold the shared token", ErrAuthFailed)
+		return keys, fmt.Errorf("%w, the server does not hold the shared token", ErrAuthFailed)
 	}
 
 	cr := clientResponse{
 		Proof: proof(cfg.Token, clientProofLabel, cnonce, sc.Nonce, cfg.ID, cfg.Class),
 	}
 	if err = websocket.JSON.Send(conn, cr); err != nil {
-		return fmt.Errorf("failed to send response %w", err)
+		return keys, fmt.Errorf("failed to send response %w", err)
 	}
 
 	var res authResult
 	if err = websocket.JSON.Receive(conn, &res); err != nil {
-		return fmt.Errorf("failed to read auth result %w", err)
+		return keys, fmt.Errorf("failed to read auth result %w", err)
 	}
 	if !res.OK {
 		if res.Error != `` {
-			return fmt.Errorf("%w: %s", ErrAuthFailed, res.Error)
+			return keys, fmt.Errorf("%w: %s", ErrAuthFailed, res.Error)
 		}
-		return ErrAuthFailed
+		return keys, ErrAuthFailed
 	}
+	if !hmac.Equal(proof(cfg.Token, resultProofLabel, cnonce, sc.Nonce, cfg.ID, cfg.Class), res.Proof) {
+		return keys, fmt.Errorf("%w, the acceptance does not carry the server's proof", ErrAuthFailed)
+	}
+	keys = deriveKeys(cfg.Token, cnonce, sc.Nonce, cfg.ID, cfg.Class, true)
 	return
 }
 

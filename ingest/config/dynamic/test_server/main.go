@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -43,6 +44,8 @@ const (
 var (
 	bind   = flag.String(`bind`, `127.0.0.1:8080`, "address:port to serve the HTTP interface on")
 	secret = flag.String(`secret`, ``, "shared authentication token, required")
+	// none by default, see NewServer
+	proxies = flag.String(`trusted-proxies`, ``, "comma separated addresses or CIDR prefixes of reverse proxies in front of this server, whose forwarding headers may be believed")
 )
 
 func main() {
@@ -67,7 +70,13 @@ func run() (err error) {
 	store := NewStore()
 	defer store.Close()
 
-	srv, _, err := NewServer(store, *secret, lgr)
+	var trusted []string
+	for p := range strings.SplitSeq(*proxies, `,`) {
+		if p = strings.TrimSpace(p); p != `` {
+			trusted = append(trusted, p)
+		}
+	}
+	srv, _, err := NewServer(store, *secret, lgr, trusted...)
 	if err != nil {
 		return err
 	}

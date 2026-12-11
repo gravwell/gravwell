@@ -29,6 +29,22 @@ func TestConfig_Verify(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			// never honored, so refused rather than silently ignored
+			name:    "insecure skip tls verify",
+			config:  Config{Host: "https://jamf.example.com", Client_Id: "id", Client_Secret: "secret", Insecure_Skip_TLS_Verify: true},
+			wantErr: true,
+		},
+		{
+			name:    "negative request interval",
+			config:  Config{Host: "https://jamf.example.com", Client_Id: "id", Client_Secret: "secret", PollingConfig: hosted.PollingConfig{Request_Interval: -1}},
+			wantErr: true,
+		},
+		{
+			name:    "requests per minute above one a millisecond",
+			config:  Config{Host: "https://jamf.example.com", Client_Id: "id", Client_Secret: "secret", PollingConfig: hosted.PollingConfig{Requests_Per_Minute: 60001}},
+			wantErr: true,
+		},
+		{
 			name:    "missing client id",
 			config:  Config{Host: "https://jamf.example.com", Client_Secret: "secret"},
 			wantErr: true,

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -42,7 +43,6 @@ type API struct {
 
 	mtx       sync.RWMutex
 	ingesters map[uuid.UUID]*rpc.Session
-	classes   map[uuid.UUID]string
 }
 
 // Option adjusts an API at construction.  Anything that varies by deployment goes through
@@ -77,7 +77,6 @@ func NewAPI(store ProtocolStore, lgr *log.Logger, opts ...Option) *API {
 		full:      full,
 		lgr:       lgr,
 		ingesters: map[uuid.UUID]*rpc.Session{},
-		classes:   map[uuid.UUID]string{},
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -113,12 +112,26 @@ func (a *API) Mux() (m *rpc.Mux, err error) {
 
 // OnSession tracks a connected ingester for the life of its session, so the UI has
 // somewhere to push a config change.
+//
+// One UUID has one session.  A new one replaces whatever was tracked for its UUID and the
+// old one is closed.  Usually the old one is already dead, a reconnect after a dropped
+// connection, but nothing guarantees that: a cloned host carrying the same Ingester-UUID,
+// or anyone holding the token, can authenticate as a UUID that is already connected.  Left
+// open, the old session keeps polling untracked, so both receive a singleton pinned to
+// that UUID, pushes skip one of them, and ForgetIngester believes it is not connected.
 func (a *API) OnSession(s *rpc.Session) {
 	id := s.ID()
 	a.mtx.Lock()
-	// a reconnect replaces the old handle, the old session is already dead
+	old := a.ingesters[id]
 	a.ingesters[id] = s
 	a.mtx.Unlock()
+	if old != nil && old != s {
+		a.lgr.Warn("ingester connected again while its previous session was open, closing the previous one",
+			log.KV("id", id),
+			log.KV("remote", s.RemoteAddr()),
+			log.KV("previous-remote", old.RemoteAddr()))
+		old.Close()
+	}
 	a.lgr.Info("ingester connected",
 		log.KV("id", id),
 		log.KV("class", s.Class()),
@@ -139,25 +152,13 @@ func (a *API) OnSession(s *rpc.Session) {
 // currently talking to this server.
 var ErrIngesterConnected = errors.New("ingester is connected")
 
-// connected reports whether one ingester has a session here right now.
-func (a *API) connected(id uuid.UUID) bool {
-	a.mtx.RLock()
-	defer a.mtx.RUnlock()
-	_, ok := a.ingesters[id]
-	return ok
-}
-
 // ForgetIngester drops what an ingester this server is not currently talking to has
 // reported: its registrations and its statuses, and depending on the store its record
 // (see Store.ForgetIngester).
 //
-// A connected one is refused, and the reason is worth spelling out because it is invisible
-// from the outside.  The two delivery paths take an ingester's kinds from different places:
-// listRunners takes them from the request body, so a forgotten ingester keeps being handed
-// configurations on every poll, while targeted takes them from the store, so every push
-// silently stops reaching it.  Forgetting a live ingester therefore leaves it half
-// connected — still receiving work, no longer receiving pushes, absent from the catalog
-// until it happens to reconnect — and nothing anywhere reports that.
+// A connected one is refused.  Both delivery paths take an ingester's kinds from its
+// registrations, so forgetting a live ingester would stop its polls and pushes alike
+// until it happened to register again, with nothing anywhere reporting why.
 //
 // The guard lives here rather than in each caller so that a webserver and the test server
 // cannot disagree about it.  A store knows nothing about sessions and cannot enforce this.
@@ -168,7 +169,12 @@ func (a *API) ForgetIngester(id uuid.UUID) error {
 	if a.full == nil {
 		return errors.New("this store serves the protocol only, it cannot forget an ingester")
 	}
-	if a.connected(id) {
+	// the lock is held across the check and the forget, so an ingester cannot connect
+	// and register in between and have that registration deleted while it is live, see
+	// claim
+	a.mtx.Lock()
+	defer a.mtx.Unlock()
+	if _, ok := a.ingesters[id]; ok {
 		return fmt.Errorf("%w %v, stop or disconnect it first", ErrIngesterConnected, id)
 	}
 	if err := a.full.ForgetIngester(id); err != nil {
@@ -197,6 +203,8 @@ func (a *API) registerKinds(ctx context.Context, params json.RawMessage) (any, e
 	id, ok := sessionID(ctx)
 	if !ok {
 		return nil, fmt.Errorf("no session identity")
+	} else if err := a.claim(ctx); err != nil {
+		return nil, err
 	}
 	var req dynamic.RegisterKindsRequest
 	if err := json.Unmarshal(params, &req); err != nil {
@@ -213,9 +221,6 @@ func (a *API) registerKinds(ctx context.Context, params json.RawMessage) (any, e
 	if err := a.store.ReplaceKinds(id, class, req.Kinds); err != nil {
 		return nil, err
 	}
-	a.mtx.Lock()
-	a.classes[id] = class
-	a.mtx.Unlock()
 	a.lgr.Info("registered kinds",
 		log.KV("ingester", id),
 		log.KV("class", class),
@@ -234,11 +239,34 @@ func (a *API) listRunners(ctx context.Context, params json.RawMessage) (any, err
 	}
 	// the identity is the session's, not whatever the body asked for.  A configuration
 	// pinned to specific UUIDs or classes would be trivially reachable otherwise, an
-	// ingester would just claim to be someone it is not.
-	if sess, ok := rpc.SessionFrom(ctx); ok {
-		q.ID = sess.ID()
-		q.Class = sess.Class()
+	// ingester would just claim to be someone it is not.  No session identity, or the
+	// nil one, gets nothing: every other handler refuses it, and this one hands out the
+	// configurations.
+	id, ok := sessionID(ctx)
+	if !ok {
+		return nil, fmt.Errorf("no session identity")
+	} else if err := a.claim(ctx); err != nil {
+		return nil, err
 	}
+	sess, _ := rpc.SessionFrom(ctx)
+	q.ID = id
+	q.Class = sess.Class()
+	// the kinds are the ones this ingester registered, see RunnerQuery: the body can
+	// only narrow them.  Taking the body's word would hand configurations to an ingester
+	// that never registered, or that was forgotten, which is the rule the catalog and
+	// the push path already follow.
+	kinds, err := a.store.IngesterKinds(q.ID)
+	if err != nil {
+		return nil, err
+	}
+	registered := make(map[string]bool, len(kinds))
+	for _, k := range kinds {
+		registered[k.Kind] = true
+	}
+	q.Kinds = slices.DeleteFunc(q.Kinds, func(k string) bool { return !registered[k] })
+	// SingletonKinds is kept from the body, it can only ever narrow what this ingester
+	// is handed, and the kinds its registrations declare singletons are added to it
+	q.SingletonKinds = append(q.SingletonKinds, singletonKinds(kinds)...)
 	// groups are the same story and are overwritten rather than defaulted, so a body that
 	// named some does not keep them, see WithGroupMembership
 	groups, err := a.groupsOf(q.ID)
@@ -276,6 +304,8 @@ func (a *API) reportStatus(ctx context.Context, params json.RawMessage) (any, er
 	id, ok := sessionID(ctx)
 	if !ok {
 		return nil, fmt.Errorf("no session identity")
+	} else if err := a.claim(ctx); err != nil {
+		return nil, err
 	}
 	var req dynamic.ReportStatusRequest
 	if len(params) > 0 {
@@ -316,10 +346,28 @@ func (a *API) Push(rd dynamic.RunnerDefinition) (delivered int, errs []string) {
 		return
 	}
 	targets := make([]*rpc.Session, 0, len(sessions))
+	var others []*rpc.Session
 	for _, s := range sessions {
-		if a.targeted(s, rd) {
+		switch a.targeted(s, rd) {
+		case pushApply:
 			targets = append(targets, s)
+		case pushRefresh:
+			others = append(others, s)
 		}
+	}
+	// A push can only add or change, so an ingester that can run the kind but is no
+	// longer meant to have this configuration, the old owner of a re-pinned singleton
+	// for instance, would keep running it until its next poll.  Asking those to poll now
+	// is what takes it off them promptly.  Nothing waits on it and nothing is reported:
+	// it is a hint, the poll is still what decides.
+	for _, s := range others {
+		go func(s *rpc.Session) {
+			ctx, cf := context.WithTimeout(context.Background(), pushTimeout)
+			defer cf()
+			if err := s.Call(ctx, dynamic.MethodRefresh, nil, nil); err != nil {
+				a.lgr.Debug("ingester did not take a refresh", log.KV("id", s.ID()), log.KVErr(err))
+			}
+		}(s)
 	}
 	if len(targets) == 0 {
 		return
@@ -365,24 +413,93 @@ func (a *API) Push(rd dynamic.RunnerDefinition) (delivered int, errs []string) {
 	return
 }
 
-// targeted reports whether a configuration is meant for one connected ingester, using the
-// kinds that ingester registered and the identity its session authenticated with.
-func (a *API) targeted(s *rpc.Session, rd dynamic.RunnerDefinition) bool {
+// pushAction is what Push does about one connected ingester.
+type pushAction int
+
+const (
+	pushSkip    pushAction = iota // cannot run the kind, or we cannot tell
+	pushApply                     // meant for it, send the configuration
+	pushRefresh                   // can run the kind but is not meant to have this one
+)
+
+// targeted decides what a configuration means to one connected ingester, using the kinds
+// that ingester registered and the identity its session authenticated with.
+func (a *API) targeted(s *rpc.Session, rd dynamic.RunnerDefinition) pushAction {
 	kinds, err := a.store.IngesterKinds(s.ID())
 	if err != nil {
 		a.lgr.Error("failed to read an ingester's kinds", log.KV("id", s.ID()), log.KVErr(err))
-		return false // we cannot show it is meant for them, so do not send it
+		return pushSkip // we cannot show it is meant for them, so do not send it
 	}
 	groups, err := a.groupsOf(s.ID())
 	if err != nil {
 		a.lgr.Error("failed to read an ingester's groups", log.KV("id", s.ID()), log.KVErr(err))
-		return false // we cannot show it is meant for them, so do not send it
+		// we cannot show it is meant for them, so do not send it, but a refresh is
+		// harmless and lets the poll decide
+		groups = nil
 	}
-	q := dynamic.RunnerQuery{ID: s.ID(), Class: s.Class(), Groups: groups}
+	q := dynamic.RunnerQuery{ID: s.ID(), Class: s.Class(), Groups: groups, SingletonKinds: singletonKinds(kinds)}
 	for _, k := range kinds {
 		q.Kinds = append(q.Kinds, k.Kind)
 	}
-	return q.Matches(rd)
+	if err == nil && q.Matches(rd) {
+		return pushApply
+	} else if slices.Contains(q.Kinds, rd.Kind) {
+		return pushRefresh
+	}
+	return pushSkip
+}
+
+// claim makes sure the calling session is the one tracked for its UUID before a handler
+// touches the store on its behalf.
+//
+// A session replaced by a newer one for the same UUID is refused, see OnSession.  One not
+// tracked yet is tracked here: OnSession runs alongside a session's first calls rather
+// than before them, and an untracked session registering kinds is what ForgetIngester
+// would otherwise race, finding nobody connected and deleting the registration that
+// session had just written.  Doing it under the lock ForgetIngester holds is what closes
+// that.
+func (a *API) claim(ctx context.Context) error {
+	s, ok := rpc.SessionFrom(ctx)
+	if !ok {
+		return nil
+	}
+	a.mtx.Lock()
+	defer a.mtx.Unlock()
+	switch cur, tracked := a.ingesters[s.ID()]; {
+	case !tracked:
+		a.ingesters[s.ID()] = s
+		// OnSession drops it when it ends, but an API used without OnSession would
+		// otherwise list it as connected forever
+		go a.untrackWhenDone(s)
+	case cur != s:
+		return errSuperseded
+	}
+	return nil
+}
+
+// untrackWhenDone drops a session from the tracked set once it ends, unless a newer one
+// has already replaced it.
+func (a *API) untrackWhenDone(s *rpc.Session) {
+	<-s.Done()
+	a.mtx.Lock()
+	if cur, ok := a.ingesters[s.ID()]; ok && cur == s {
+		delete(a.ingesters, s.ID())
+	}
+	a.mtx.Unlock()
+}
+
+// errSuperseded refuses a call from a session a newer one for the same UUID replaced.
+var errSuperseded = errors.New("this session was replaced by a newer one for the same ingester")
+
+// singletonKinds names the kinds an ingester's own registrations declare singletons,
+// which RunnerQuery.Matches adds to whatever the query already said.
+func singletonKinds(kinds []dynamic.RunnerDefinition) (r []string) {
+	for _, k := range kinds {
+		if k.Singleton {
+			r = append(r, k.Kind)
+		}
+	}
+	return
 }
 
 // sessionID pulls the calling ingester's UUID out of the handler context.  The identity

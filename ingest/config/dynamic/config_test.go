@@ -9,6 +9,9 @@
 package dynamic
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -120,6 +123,9 @@ func TestConfigVerifyWebserverNormalize(t *testing.T) {
 		{`http preserved`, `http://10.0.0.1:8080`, `http://10.0.0.1:8080`},
 		{`https preserved`, `https://foo.example.com/api/v1`, `https://foo.example.com/api/v1`},
 		{`scheme lowercased`, `HTTPS://foo.example.com`, `https://foo.example.com`},
+		// the connection is a websocket, and the docs tell operators to use wss://
+		{`ws scheme`, `ws://foo.example.com:8080`, `http://foo.example.com:8080`},
+		{`wss scheme`, `wss://foo.example.com/api`, `https://foo.example.com/api`},
 		{`surrounding whitespace`, "  10.0.0.1:8080\t", `http://10.0.0.1:8080`},
 		// a protocol relative endpoint already contains a :// in its path, so it never
 		// picks up the prefix and has to have its scheme filled in after the parse
@@ -166,7 +172,6 @@ func TestConfigVerifyWebserverErrors(t *testing.T) {
 		{`no host with path`, []string{`http:///api`}},
 		{`ftp scheme`, []string{`ftp://foo.example.com`}},
 		{`file scheme`, []string{`file:///tmp/foo`}},
-		{`ws scheme`, []string{`ws://foo.example.com`}},
 		{`control character`, []string{"http://foo.example.com/\x7f"}},
 		{`bad escape`, []string{`http://foo.example.com/%zz`}},
 		{`valid then invalid`, []string{`https://foo.example.com`, `ftp://bar.example.com`}},
@@ -611,7 +616,7 @@ func TestSyncLeavesUnmarkedFilesAlone(t *testing.T) {
 // TestSyncKeepsTheLastGoodCopyOfARejectedRunner checks the sweep does not undo the thing
 // the reconcile went out of its way to do: hold on to a working file when the server
 // sends a version that will not run.
-func TestSyncKeepsTheLastGoodCopyOfARejectedRunner(t *testing.T) {
+func TestSyncStopsTheOldCopyOfARejectedRunner(t *testing.T) {
 	dir := t.TempDir()
 	dcm := newLoadManager(t, dir)
 	if err := dcm.RegisterKind(`mock`, false, mockRunner{}); err != nil {
@@ -631,9 +636,14 @@ func TestSyncKeepsTheLastGoodCopyOfARejectedRunner(t *testing.T) {
 	if err := dcm.Sync([]RunnerDefinition{bad}); err != nil {
 		t.Fatal(err)
 	}
-	after := confNames(t, dir)
-	if len(after) != 1 || after[0] != good[0] {
-		t.Errorf("the working copy was swept when the server sent a bad one: had %v, now %v", good, after)
+	// an edit that does not take must not leave the version it was meant to replace
+	// running: that is how a rotated credential or a moved host would never take effect
+	if after := confNames(t, dir); len(after) != 0 {
+		t.Errorf("the old copy is still on disk after the server replaced it with one that will not run: %v", after)
+	}
+	sts := dcm.Statuses()
+	if len(sts) != 1 || sts[0].UUID != id || sts[0].OK() {
+		t.Errorf("the rejection was not reported: %+v", sts)
 	}
 }
 
@@ -748,5 +758,101 @@ func TestLegacyMarkerHealsOnRewrite(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(got), remoteMarker+"\n") {
 		t.Errorf("the old marker survived a rewrite:\n%s", got)
+	}
+}
+
+// TestSyncRefusesDuplicateKindAndName covers two configurations with the same kind and
+// name.  The loader keys on kind and name, so only one could ever run; the other is
+// refused, and the same one each time whatever order the server lists them in.
+func TestSyncRefusesDuplicateKindAndName(t *testing.T) {
+	dir := t.TempDir()
+	dcm := newLoadManager(t, dir)
+	if err := dcm.RegisterKind(`mock`, false, mockRunner{}); err != nil {
+		t.Fatal(err)
+	}
+	a, b := syncDef(t, `beat`, uuid.New(), `one`), syncDef(t, `beat`, uuid.New(), `two`)
+	keep, lose := a, b
+	if bytes.Compare(b.UUID[:], a.UUID[:]) < 0 {
+		keep, lose = b, a
+	}
+	for _, order := range [][]RunnerDefinition{{a, b}, {b, a}} {
+		if err := dcm.Sync(order); err != nil {
+			t.Fatal(err)
+		}
+		if files := confNames(t, dir); len(files) != 1 || !strings.Contains(files[0], keep.UUID.String()) {
+			t.Errorf("on disk %v, want only %v", files, keep.UUID)
+		}
+		if st, ok := dcm.statusFor(lose.UUID); !ok || st.OK() || !strings.Contains(st.Error, keep.UUID.String()) {
+			t.Errorf("the duplicate was not refused naming the one kept: %+v", st)
+		}
+		if st, ok := dcm.statusFor(keep.UUID); !ok || !st.OK() {
+			t.Errorf("the one kept is not reported healthy: %+v", st)
+		}
+	}
+}
+
+// TestWriteConfFileIgnoresPlantedTempFiles covers a file or symlink left where the old
+// fixed temporary name used to be.  It must be neither written through nor renamed into
+// place.
+func TestWriteConfFileIgnoresPlantedTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, `victim`)
+	if err := os.WriteFile(target, []byte(`untouched`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pth := filepath.Join(dir, `mock_beat.conf`)
+	if err := os.Symlink(target, pth+`.temp`); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfFile(pth, "[mock \"beat\"]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(target); string(b) != `untouched` {
+		t.Errorf("the symlink target was written through: %q", b)
+	}
+	if fi, err := os.Lstat(pth); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("the config is not a regular file: %v %v", fi, err)
+	}
+	if b, _ := os.ReadFile(pth); string(b) != "[mock \"beat\"]\n" {
+		t.Errorf("the config holds %q", b)
+	}
+	if left, _ := filepath.Glob(pth + `.*.temp`); len(left) != 0 {
+		t.Errorf("temporary files left behind: %v", left)
+	}
+}
+
+// TestPushCannotResurrectAPolledDelete races a push against a poll that deletes another
+// configuration.  The push used to read the current set, drop the lock, and sync, so a
+// delete landing in that gap was undone from the stale copy.  Whatever the order, the
+// deleted configuration must stay deleted.
+func TestPushCannotResurrectAPolledDelete(t *testing.T) {
+	for i := range 200 {
+		dir := t.TempDir()
+		dcm := newLoadManager(t, dir)
+		if err := dcm.RegisterKind(`mock`, false, mockRunner{}); err != nil {
+			t.Fatal(err)
+		}
+		gone := syncDef(t, `gone`, uuid.New(), `x`)
+		if err := dcm.Sync([]RunnerDefinition{gone}); err != nil {
+			t.Fatal(err)
+		}
+		pushed, err := json.Marshal(syncDef(t, `pushed`, uuid.New(), `y`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			dcm.applyConfig(context.Background(), pushed)
+		}()
+		if err = dcm.Sync(nil); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		for _, f := range confNames(t, dir) {
+			if strings.Contains(f, gone.UUID.String()) {
+				t.Fatalf("iteration %d: the deleted configuration was put back by a push", i)
+			}
+		}
 	}
 }

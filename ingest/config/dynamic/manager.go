@@ -10,10 +10,13 @@ package dynamic
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -33,6 +36,10 @@ var (
 	ErrKindRegistered   = errors.New("runner kind already registered")
 	ErrRunnerRegistered = errors.New("runner of the same kind and name already registered")
 	ErrInvalidRunner    = errors.New("runner configuration is not usable")
+
+	// ErrSingletonNotPinned refuses a configuration of a singleton kind that is not
+	// pinned to this ingester alone, see DynamicConfigManager.pinnedHereLocked.
+	ErrSingletonNotPinned = errors.New("singleton configuration is not pinned to this ingester alone")
 )
 
 // validationSection is the INI section name a definition is rendered under when it is
@@ -190,6 +197,28 @@ func (n *NopManager) Validate(rd RunnerDefinition) error {
 	return n.validateLocked(rd)
 }
 
+// declaredOnly refuses a definition that sets a member the kind's prototype does not
+// declare.
+//
+// The parse back below loads into the plugin's real type, so on its own it accepts any
+// member that type has, including the ones deliberately kept out of the prototype (see
+// optLocal) because the webserver must not be able to set them.  The prototype is what
+// this ingester told the webserver it may configure, so it is also the limit of what is
+// accepted back.  It also refuses a name that is not a member name at all, one carrying a
+// newline or a section header, before it ever reaches the renderer.
+func declaredOnly(proto, rd RunnerDefinition) error {
+	declared := make(map[string]bool, len(proto.Variables))
+	for _, v := range proto.Variables {
+		declared[v.Name] = true
+	}
+	for _, v := range rd.Variables {
+		if !declared[v.Name] {
+			return fmt.Errorf("%q is not a member this ingester accepts for %s", v.Name, proto.Kind)
+		}
+	}
+	return nil
+}
+
 // validateLocked is Validate with the lock already held.
 //
 // It recovers, because the last thing it does is call code this package does not own.  A
@@ -216,6 +245,9 @@ func (n *NopManager) validateLocked(rd RunnerDefinition) (err error) {
 		// a kind registered from something that is not a struct cannot be checked, and
 		// refusing to run it on those grounds would be worse than running it
 		return nil
+	}
+	if err = declaredOnly(rk.RunnerDefinition, rd); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
 	}
 
 	// render under the substitute section name, see validationSection
@@ -389,6 +421,11 @@ type DynamicConfigManager struct {
 	// registered after we connected is declared without waiting for the poll.
 	nudge chan struct{}
 
+	// poll wakes the background client to poll now, see MethodRefresh.  It is apart
+	// from nudge because nothing about what we can run has changed, so there is nothing
+	// to redeclare.
+	poll chan struct{}
+
 	// handlers are the methods a webserver may call on us, principally a config push.
 	handlers *rpc.Mux
 
@@ -443,6 +480,7 @@ func NewDynamicConfigManager(ctx context.Context, c Config, guid uuid.UUID, lgr 
 		lgr:          lgr,
 		ch:           make(chan struct{}, 1),
 		nudge:        make(chan struct{}, 1),
+		poll:         make(chan struct{}, 1),
 		pollInterval: c.PollInterval(),
 	}
 	// our own cancellable view of the caller's context, so Close stops the background
@@ -453,6 +491,18 @@ func NewDynamicConfigManager(ctx context.Context, c Config, guid uuid.UUID, lgr 
 	dcm.handlers = rpc.NewMux()
 	if err = dcm.handlers.Register(MethodApplyConfig, func(c context.Context, params json.RawMessage) (any, error) {
 		return dcm.applyConfig(c, params)
+	}); err != nil {
+		dcm.cancel()
+		return nil, err
+	}
+	// and may ask us to poll now, which is how a configuration that moved away from us
+	// leaves promptly
+	if err = dcm.handlers.Register(MethodRefresh, func(context.Context, json.RawMessage) (any, error) {
+		select {
+		case dcm.poll <- struct{}{}:
+		default:
+		}
+		return nil, nil
 	}); err != nil {
 		dcm.cancel()
 		return nil, err
@@ -484,6 +534,39 @@ func (dcm *DynamicConfigManager) Start() (err error) {
 		dcm.running = true
 	}
 	dcm.mtx.Unlock()
+	return
+}
+
+// pinnedHereLocked refuses a configuration of a singleton kind unless it is pinned to this
+// ingester and nobody else.
+//
+// A singleton runs on exactly one ingester, which the webserver arranges by pinning it.
+// Taking that on trust means a webserver that predates singletons, or one with a routing
+// bug, has every ingester that can run the kind run it, and a plugin polling an API with a
+// cursor ingests every event once per copy.  The kind's own flag is consulted as well as
+// the one the configuration was saved with, so one saved before its kind became a
+// singleton is held to the rule too.  The caller holds the lock.
+func (dcm *DynamicConfigManager) pinnedHereLocked(rd RunnerDefinition) error {
+	singleton := rd.Singleton
+	if rk, ok := dcm.lookupKindLocked(rd.Kind); ok && rk.Singleton {
+		singleton = true
+	}
+	if !singleton {
+		return nil
+	}
+	if rd.Assigned == nil || len(rd.Assigned.UUIDs) != 1 || rd.Assigned.UUIDs[0] != dcm.guid {
+		return ErrSingletonNotPinned
+	}
+	return nil
+}
+
+// singletonKinds names the registered kinds that are singletons, for RunnerQuery.
+func (dcm *DynamicConfigManager) singletonKinds() (r []string) {
+	for _, k := range dcm.Kinds() {
+		if k.Singleton {
+			r = append(r, k.Kind)
+		}
+	}
 	return
 }
 
@@ -868,21 +951,48 @@ func (dcm *DynamicConfigManager) RegisterRunner(name, kind string, guid uuid.UUI
 // writeConfFile writes an INI block to pth by way of a temporary file so that a partially
 // written config is never visible to a loader.  The temporary file must not end in .conf,
 // overlay loading consumes anything in the storage directory that does.
+//
+// The temporary name is random and created exclusively, so a file or symlink someone else
+// left at a predictable name is never opened, written through, or renamed into place.
+// The data is synced before the rename and the directory after it, so a crash leaves
+// either the old config or the new one, not an empty file.
 func writeConfFile(pth, ini string) (err error) {
-	tmp := pth + `.temp`
 	var fout *os.File
-	if fout, err = os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0660); err != nil {
+	var tmp string
+	for range 8 {
+		var rnd [8]byte
+		if _, err = rand.Read(rnd[:]); err != nil {
+			return
+		}
+		tmp = pth + `.` + hex.EncodeToString(rnd[:]) + `.temp`
+		if fout, err = os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0660); err == nil || !errors.Is(err, fs.ErrExist) {
+			break
+		}
+	}
+	if err != nil {
 		return
 	}
 	if _, err = io.WriteString(fout, ini); err != nil {
 		fout.Close()
+	} else if err = fout.Sync(); err != nil {
+		fout.Close()
 	} else if err = fout.Close(); err == nil {
 		if err = os.Rename(tmp, pth); err == nil {
+			syncDir(filepath.Dir(pth))
 			return // the only path that leaves a file behind
 		}
 	}
 	os.Remove(tmp) // best effort, we are already returning an error
 	return
+}
+
+// syncDir makes a rename in dir durable.  Best effort: not every platform can sync a
+// directory, and the config itself is already safely written.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
 }
 
 // fnameChunk is just a helper that removes spaces, non-printable characters, and any characters that

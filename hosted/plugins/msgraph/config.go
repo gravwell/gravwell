@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/gravwell/gravwell/v4/hosted"
 )
@@ -114,6 +115,8 @@ func (c *Config) Verify() error {
 	}
 	if c.Requests_Per_Minute < 0 {
 		errs = append(errs, ErrInvalidConfigValue{Field: "Requests-Per-Minute", Message: "cannot be negative"})
+	} else if limit := int(time.Minute / hosted.MinInterval); c.Requests_Per_Minute > limit {
+		errs = append(errs, ErrInvalidConfigValue{Field: "Requests-Per-Minute", Message: fmt.Sprintf("cannot be more than %d", limit)})
 	}
 	if c.Request_Interval < 0 {
 		errs = append(errs, ErrInvalidConfigValue{Field: "Request-Interval", Message: "cannot be negative"})

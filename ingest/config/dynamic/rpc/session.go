@@ -29,6 +29,12 @@ const (
 	// defaultMaxInflight bounds how many requests from a peer are executed at once, so
 	// that one connection cannot spawn unbounded goroutines.
 	defaultMaxInflight int = 32
+
+	// defaultWriteTimeout bounds one frame write.  A peer that has stopped reading fills
+	// the socket buffers and then blocks every writer behind the one stuck in the codec,
+	// so a write that cannot finish in this long ends the session rather than holding
+	// every caller, and the read loop behind them, forever.
+	defaultWriteTimeout = 30 * time.Second
 )
 
 // Session is an authenticated connection.  Both ends get one and they are symmetric,
@@ -44,7 +50,17 @@ type Session struct {
 
 	idleTimeout time.Duration
 
-	wmtx sync.Mutex // serializes writes, the codec is not safe for concurrent senders
+	// keys authenticate every frame, see the package documentation.  sendSeq is guarded
+	// by wlock and recvSeq is touched only by the read loop.
+	keys    sessionKeys
+	sendSeq uint64
+	recvSeq uint64
+
+	// wlock serializes writes, the codec is not safe for concurrent senders.  It is a
+	// channel rather than a mutex so that a caller waiting behind a stuck write can give
+	// up when its context does.
+	wlock        chan struct{}
+	writeTimeout time.Duration
 
 	pmtx    sync.Mutex
 	pending map[uint64]chan *message
@@ -67,7 +83,7 @@ type Session struct {
 }
 
 // newSession wraps an already authenticated connection.
-func newSession(conn *websocket.Conn, mux *Mux, lgr *log.Logger, id uuid.UUID, class string, maxInflight int, idle time.Duration) *Session {
+func newSession(conn *websocket.Conn, mux *Mux, lgr *log.Logger, id uuid.UUID, class string, keys sessionKeys, maxInflight int, idle time.Duration) *Session {
 	if lgr == nil {
 		lgr = log.NewDiscardLogger()
 	}
@@ -81,17 +97,20 @@ func newSession(conn *websocket.Conn, mux *Mux, lgr *log.Logger, id uuid.UUID, c
 		remote = ra.String()
 	}
 	s := &Session{
-		conn:        conn,
-		mux:         mux,
-		lgr:         lgr,
-		id:          id,
-		class:       class,
-		remote:      remote,
-		idleTimeout: idle,
-		pending:     map[uint64]chan *message{},
-		sem:         make(chan struct{}, maxInflight),
-		done:        make(chan struct{}),
-		served:      make(chan struct{}),
+		conn:         conn,
+		mux:          mux,
+		lgr:          lgr,
+		id:           id,
+		class:        class,
+		keys:         keys,
+		remote:       remote,
+		idleTimeout:  idle,
+		pending:      map[uint64]chan *message{},
+		sem:          make(chan struct{}, maxInflight),
+		wlock:        make(chan struct{}, 1),
+		writeTimeout: defaultWriteTimeout,
+		done:         make(chan struct{}),
+		served:       make(chan struct{}),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	// handlers are given a context derived from this one, so carrying the session in it
@@ -241,7 +260,7 @@ func (s *Session) Call(ctx context.Context, method string, params, result any) (
 		s.pmtx.Unlock()
 	}()
 
-	if err = s.send(&message{Type: msgRequest, ID: id, Method: method, Params: raw}); err != nil {
+	if err = s.send(ctx, &message{Type: msgRequest, ID: id, Method: method, Params: raw}); err != nil {
 		return
 	}
 
@@ -273,17 +292,40 @@ func (s *Session) Ping(ctx context.Context) error {
 	return s.Call(ctx, MethodPing, nil, nil)
 }
 
-// send writes one message.  Writes are serialized, the JSON codec has no internal
-// locking and two concurrent senders would interleave frames.
-func (s *Session) send(m *message) (err error) {
+// send writes one message.  Writes are serialized, the codec has no internal locking and
+// two concurrent senders would interleave frames, and the sequence number has to go out
+// in the order it was assigned.
+//
+// Waiting for the write lock gives up with ctx, so a caller is never held past its own
+// deadline by somebody else's write.  The write itself cannot be interrupted part way
+// through a frame, so it is bounded by writeTimeout instead, and a write that runs out
+// ends the session: half a frame on the wire leaves nothing to resume.
+func (s *Session) send(ctx context.Context, m *message) (err error) {
 	select {
 	case <-s.done:
 		return s.Err()
 	default:
 	}
-	s.wmtx.Lock()
-	err = websocket.JSON.Send(s.conn, m)
-	s.wmtx.Unlock()
+	var body []byte
+	if body, err = json.Marshal(m); err != nil {
+		return fmt.Errorf("failed to encode message %w", err)
+	}
+	select {
+	case s.wlock <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return s.Err()
+	}
+	if s.writeTimeout > 0 {
+		s.conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
+	}
+	s.sendSeq++
+	err = websocket.Message.Send(s.conn, sealFrame(s.keys.send, s.sendSeq, body))
+	if s.writeTimeout > 0 {
+		s.conn.SetWriteDeadline(time.Time{})
+	}
+	<-s.wlock
 	if err != nil {
 		err = fmt.Errorf("failed to send %w", err)
 		s.closeWith(err)
@@ -309,9 +351,24 @@ func (s *Session) serve() {
 				return
 			}
 		}
-		var m message
-		if err := websocket.JSON.Receive(s.conn, &m); err != nil {
+		var frame []byte
+		if err := websocket.Message.Receive(s.conn, &frame); err != nil {
 			s.closeWith(err)
+			return
+		}
+		// a frame that does not authenticate ends the session rather than being skipped:
+		// it was not sent by the peer, and the sequence it should have filled is gone
+		s.recvSeq++
+		body, err := openFrame(s.keys.recv, s.recvSeq, frame)
+		if err != nil {
+			s.lgr.Warn("dynamic rpc dropping session on a frame that failed authentication",
+				log.KV("remote", s.remote), log.KV("id", s.id))
+			s.closeWith(err)
+			return
+		}
+		var m message
+		if err = json.Unmarshal(body, &m); err != nil {
+			s.closeWith(fmt.Errorf("bad message %w", err))
 			return
 		}
 		switch m.Type {
@@ -381,7 +438,7 @@ func (s *Session) dispatch(m *message) {
 			}
 		}
 	}
-	if err := s.send(&resp); err != nil {
+	if err := s.send(s.ctx, &resp); err != nil {
 		s.lgr.Error("dynamic rpc failed to answer",
 			log.KV("method", m.Method), log.KV("remote", s.remote), log.KVErr(err))
 	}

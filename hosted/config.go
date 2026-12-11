@@ -119,6 +119,16 @@ func (t *MultiTagConfig) ResolveTag(kind, defaultPrefix string) string {
 	return defaultPrefix + "-" + kind
 }
 
+// MinInterval is the shortest gap a hosted plugin may be configured to leave between two
+// polls, two requests, or two generated entries.  A configuration can arrive from a
+// webserver rather than from someone with a shell on the box, and without a floor a value
+// of a nanosecond, or a negative one that skips the wait altogether, turns a plugin into a
+// tight loop against the indexer or a third party API.
+const MinInterval = time.Millisecond
+
+// maxRequestsPerMinute is MinInterval expressed as a request rate.
+const maxRequestsPerMinute = int(time.Minute / MinInterval)
+
 // PollingConfig holds rate limiting and scheduling fields common to poll-based plugins.
 type PollingConfig struct {
 	Lookback            int // In hours. How far back to fetch on the first run.
@@ -131,6 +141,23 @@ func (p *PollingConfig) ApplyDefaults(lookback, rpm, interval int) {
 	p.Lookback = cmp.Or(p.Lookback, lookback)
 	p.Requests_Per_Minute = cmp.Or(p.Requests_Per_Minute, rpm)
 	p.Request_Interval = cmp.Or(p.Request_Interval, interval)
+}
+
+// ValidatePolling refuses polling settings that would run hotter than MinInterval allows.
+// Call it after ApplyDefaults, which fills in the zero values but leaves a negative one
+// alone: a negative Request-Interval skips the wait between cycles entirely, and a
+// negative Requests-Per-Minute turns the rate limiter off.
+func (p *PollingConfig) ValidatePolling() error {
+	if p.Lookback < 0 {
+		return errors.New("Lookback cannot be negative")
+	}
+	if p.Requests_Per_Minute < 0 || p.Requests_Per_Minute > maxRequestsPerMinute {
+		return fmt.Errorf("Requests-Per-Minute must be between 1 and %d", maxRequestsPerMinute)
+	}
+	if p.Request_Interval < 0 {
+		return errors.New("Request-Interval cannot be negative")
+	}
+	return nil
 }
 
 // LookbackDuration returns the configured lookback as a time.Duration.

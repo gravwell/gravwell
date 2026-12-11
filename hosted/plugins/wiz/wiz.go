@@ -76,6 +76,7 @@ func New(conf *Config) *Wiz {
 		// apply any operator query override for this source.
 		if doc, ok := conf.queries[sources[i].name]; ok {
 			sources[i].query = doc
+			sources[i].overridden = true
 		}
 		vars := parseQueryVars(sources[i].query)
 		sources[i].hasFirst = vars["first"]
@@ -261,10 +262,16 @@ func (w *Wiz) scanSource(ctx context.Context, rt hosted.Runtime, s source) (more
 				return false, nil
 			default:
 				// A deterministic query/resolver error will fail identically every
-				// cycle, so quarantine the source instead of spamming. The query is
-				// logged so it can be reproduced/corrected via Query-Override.
-				rt.Error("query error, ignoring source in future scans", api,
-					log.KVErr(err), log.KV("query", s.query))
+				// cycle, so quarantine the source instead of spamming. A built in
+				// query is logged so it can be reproduced/corrected via Query-Override;
+				// an override is not, see source.overridden.
+				if s.overridden {
+					rt.Error("query error, ignoring source in future scans", api,
+						log.KVErr(err), log.KV("query", "from Query-Override"))
+				} else {
+					rt.Error("query error, ignoring source in future scans", api,
+						log.KVErr(err), log.KV("query", s.query))
+				}
 				w.ignore(s.name)
 				return false, nil
 			}
