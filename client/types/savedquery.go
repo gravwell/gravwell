@@ -8,40 +8,37 @@
 
 package types
 
-import (
-	"time"
-)
-
 // SavedQuery is a stored Gravwell query. This replaces SearchLibrary in the old types.
 type SavedQuery struct {
 	CommonFields
 
-	Query              string
-	SuggestedTimeframe SavedQueryTimeframe
+	Query string
+	// SuggestedTimeframe is the default timeframe for launching Query.
+	SuggestedTimeframe Nullable[Timeframe]
 }
 
 // SavedQueryPatch is the type used to request an update to an existing SavedQuery.
 type SavedQueryPatch struct {
 	CommonFieldsPatch
-	Query              Optional[string]              `json:",omitzero"`
-	SuggestedTimeframe Optional[SavedQueryTimeframe] `json:",omitzero"`
-}
-
-type SavedQueryTimeframe struct {
-	Duration  string
-	End       time.Time
-	Start     time.Time
-	Timeframe string
-	Timezone  string
+	Query Optional[string] `json:",omitzero"`
+	// SuggestedTimeframe replaces the suggested timeframe.
+	SuggestedTimeframe NullablePatchIn[Timeframe] `json:",omitzero"`
 }
 
 // ToPatch converts sq into a SavedQueryPatch with every field set.
 func (sq SavedQuery) ToPatch() SavedQueryPatch {
-	return SavedQueryPatch{
-		CommonFieldsPatch:  sq.CommonFields.ToPatch(),
-		Query:              NewOptional(sq.Query),
-		SuggestedTimeframe: NewOptional(sq.SuggestedTimeframe),
+	patch := SavedQueryPatch{
+		CommonFieldsPatch: sq.CommonFields.ToPatch(),
+		Query:             NewOptional(sq.Query),
 	}
+
+	if sq.SuggestedTimeframe.IsNull() {
+		patch.SuggestedTimeframe.Null()
+	} else {
+		patch.SuggestedTimeframe.Set(sq.SuggestedTimeframe.Value())
+	}
+
+	return patch
 }
 
 type SavedQueryListResponse = ListResponse[SavedQuery]

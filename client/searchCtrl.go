@@ -1219,6 +1219,6 @@ func (c *Client) ResolveTimeRange(tf types.RangeTimeframe) (types.ResolveTimeRan
 		tf.Kind = types.TimeframeKindRange
 	}
 
-	req := types.ResolveTimeRangeRequest{Timeframe: &tf}
+	req := types.ResolveTimeRangeRequest{Timeframe: tf}
 	return c.post[types.ResolveTimeRangeRequest, types.ResolveTimeRangeResponse](resolveTimeRangeUrl(), &req)
 }
