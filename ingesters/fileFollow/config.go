@@ -75,6 +75,7 @@ type global struct {
 	config.IngestConfig
 	Max_Files_Watched    int
 	State_Store_Location string
+	platformGlobal       //Close-Inactive and New-File-Delay, windows only
 }
 
 type cfgType struct {
@@ -112,6 +113,8 @@ func (c *cfgType) Verify() error {
 	} else if err = c.Attach.Verify(); err != nil {
 		return err
 	} else if err = c.global.verifyStateStore(); err != nil {
+		return err
+	} else if err = c.global.verifyPlatform(); err != nil {
 		return err
 	} else if c.global.Max_Files_Watched <= 0 {
 		c.global.Max_Files_Watched = defaultMaxWatchedFiles
