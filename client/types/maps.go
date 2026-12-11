@@ -211,7 +211,6 @@ func (x PointmapResponse) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	base[len(base)-1] = ','
 
 	e, err := json.Marshal(&struct {
 		Entries []PointmapValue `json:",omitempty"`
@@ -222,7 +221,7 @@ func (x PointmapResponse) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 
-	return append(base, e[1:]...), nil
+	return spliceJSONObjects(base, e), nil
 }
 
 func (x HeatmapResponse) MarshalJSON() ([]byte, error) {
@@ -230,7 +229,6 @@ func (x HeatmapResponse) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	base[len(base)-1] = ','
 
 	e, err := json.Marshal(&struct {
 		Entries []HeatmapValue `json:",omitempty"`
@@ -241,7 +239,16 @@ func (x HeatmapResponse) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 
-	return append(base, e[1:]...), nil
+	return spliceJSONObjects(base, e), nil
+}
+
+// spliceJSONObjects merges the fields of JSON object b into JSON object a.
+func spliceJSONObjects(a, b []byte) []byte {
+	if len(b) <= 2 { // b is {}
+		return a
+	}
+	a[len(a)-1] = ','
+	return append(a, b[1:]...)
 }
 
 func (x P2PResponse) MarshalJSON() ([]byte, error) {
