@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,6 +48,9 @@ func waitForCount(t *testing.T, lh *safeTrackingLH, want int) {
 // A matching file deleted while RenameFollower scans the directory must not
 // make it drop the renamed file's follower and re-read the file from 0.
 func TestRenameFollowerFileVanishesMidScan(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reads file IDs from the directory listing, there is no per-file lookup to race")
+	}
 	dir := t.TempDir()
 	fm, lh := newTestFilterManager(t, dir)
 
