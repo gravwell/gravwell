@@ -298,7 +298,7 @@ func (f *follower) Close() error {
 	if f.abortCh != nil && atomic.LoadInt32(&f.running) != 0 {
 		f.stop()
 	}
-	if err := f.fsn.Close(); err != nil {
+	if err := closeWatcher(f.fsn); err != nil {
 		f.err = err
 	}
 	if !f.readerReleased() {
@@ -413,6 +413,9 @@ routineLoop:
 		case err, ok := <-f.fsn.Errors:
 			if !ok {
 				break routineLoop
+			}
+			if watchErrRecoverable(err) {
+				continue //events were dropped, the ticker reads what we missed
 			}
 			f.err = err
 			break routineLoop

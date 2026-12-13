@@ -10,6 +10,7 @@ package filewatch
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,7 +36,7 @@ func newTestFilterManager(t *testing.T, dir string) (*FilterManager, *safeTracki
 
 func waitForCount(t *testing.T, lh *safeTrackingLH, want int) {
 	t.Helper()
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		if lh.Count() >= want {
 			return
 		}
@@ -191,9 +192,7 @@ func TestAddFollowerAlreadyFollowedAtCap(t *testing.T) {
 
 	fm.mtx.Lock()
 	before := map[FileName]*follower{}
-	for k, v := range fm.followers {
-		before[k] = v
-	}
+	maps.Copy(before, fm.followers)
 	stid := FileName{BaseName: bName, FilePath: a}
 	err := fm.addFollower(FollowerConfig{
 		BaseName: bName,
@@ -420,7 +419,7 @@ func appendLine(t *testing.T, p, line string) {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for i := 0; i < 500; i++ {
+	for range 500 {
 		if cond() {
 			return
 		}

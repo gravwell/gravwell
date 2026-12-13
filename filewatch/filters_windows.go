@@ -35,6 +35,7 @@ type fmPlatform struct {
 	closedByKey   map[FileName]*closedFile
 	closedByPath  map[string][]*closedFile //last path each was seen at, kept after a new file takes the name
 	drains        sync.WaitGroup
+	rescanned     map[FileId]time.Time //files an overflow rescan started, so their late Create resumes them
 }
 
 // closedFile remembers a file that Close-Inactive closed, so a rename or a new file under its name is recognized
@@ -520,4 +521,63 @@ func (f *FilterManager) byteOffsetState(k FileName) bool {
 		}
 	}
 	return false
+}
+
+// Missed reports a wanted file the manager lost track of: no follower and no saved state under fpath (never seen),
+// or, rotated, a follower there that holds another file (a rotation whose events were dropped)
+func (f *FilterManager) Missed(fpath string, id FileId) (missed, rotated bool) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	dir, name := filepath.Dir(fpath), filepath.Base(fpath)
+	for _, v := range f.filters {
+		if v.loc != dir || !f.matchFile(v.mtchs, name) {
+			continue
+		}
+		stid := FileName{BaseName: v.bname, FilePath: fpath}
+		if flw, ok := f.followers[stid]; ok {
+			if flw.FileId() != id {
+				return true, true
+			}
+			continue
+		}
+		if _, ok := f.states[stid]; !ok {
+			missed = true
+		}
+	}
+	return
+}
+
+// FollowedAt returns the path a follower of file id is kept under, if it isn't fpath: a rename whose events were lost
+func (f *FilterManager) FollowedAt(fpath string, id FileId) (string, bool) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	for k, flw := range f.followers {
+		if k.FilePath != fpath && flw.FileId() == id && !flw.Deleted() {
+			return k.FilePath, true
+		}
+	}
+	return "", false
+}
+
+// MarkRescanned records a file an overflow rescan is starting and forgets ones started more than an hour ago
+func (f *FilterManager) MarkRescanned(id FileId) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	now := time.Now()
+	if f.rescanned == nil {
+		f.rescanned = map[FileId]time.Time{}
+	}
+	for k, t := range f.rescanned {
+		if now.Sub(t) > time.Hour {
+			delete(f.rescanned, k)
+		}
+	}
+	f.rescanned[id] = now
+}
+
+// rescanStarted reports a file an overflow rescan started; its Create may still be queued and must not reset the
+// offset we already read to. The caller MUST hold the lock
+func (f *FilterManager) rescanStarted(id FileId) bool {
+	_, ok := f.rescanned[id]
+	return ok
 }

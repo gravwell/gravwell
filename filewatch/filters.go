@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -274,10 +275,8 @@ func (f *FilterManager) AddFilter(bname, loc string, mtchs []string, lh handler,
 		mtchs:                mtchs,
 		lh:                   lh,
 	}
-	for i := range f.filters {
-		if fltr.Equal(f.filters[i]) {
-			return nil
-		}
+	if slices.ContainsFunc(f.filters, fltr.Equal) {
+		return nil
 	}
 	f.filters = append(f.filters, fltr)
 	return nil
@@ -598,6 +597,9 @@ func (f *FilterManager) launchFollowers(fpath string, deleteState bool) (ok bool
 		return false, err
 	}
 	resume := f.closedFor(fpath, id)
+	if deleteState && f.rescanStarted(id) {
+		deleteState = false //a late Create for a file an overflow rescan already started
+	}
 
 	//check if this is just a renaming
 	isRename, err := f.checkRename(fpath, id)
@@ -850,8 +852,8 @@ func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	defer f.mtx.Unlock()
 	var failed, tried int
 	var started []*follower // newest first
-	for i := len(lst) - 1; i >= 0; i-- {
-		wf := lst[i]
+	for _, wf := range slices.Backward(lst) {
+
 		n := f.matchCount(wf.pth)
 		if n == 0 {
 			continue

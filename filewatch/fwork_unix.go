@@ -1,5 +1,4 @@
 //go:build linux || darwin
-// +build linux darwin
 
 /*************************************************************************
  * Copyright 2017 Gravwell, Inc. All rights reserved.
@@ -15,6 +14,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func getFileId(f *os.File) (id FileId, err error) {
@@ -73,3 +74,9 @@ func deleteCheckTicker() (<-chan time.Time, func()) { return nil, func() {} }
 // enterRead and leaveRead bracket a read; nothing closes a busy follower elsewhere
 func (f *follower) enterRead() bool { return true }
 func (f *follower) leaveRead()      {}
+
+// closeWatcher is Close; the inotify backend's close signal can't be lost
+func closeWatcher(w *fsnotify.Watcher) error { return w.Close() }
+
+// watchErrRecoverable is false: any watcher error ends the follower
+func watchErrRecoverable(err error) bool { return false }

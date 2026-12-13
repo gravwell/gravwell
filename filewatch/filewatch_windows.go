@@ -13,6 +13,7 @@ package filewatch
 
 import (
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/gravwell/gravwell/v3/ingest/log"
@@ -24,6 +25,9 @@ type wmPlatform struct {
 	closeInactive time.Duration
 	pending       map[string]pendingFile //new files waiting out newFileDelay
 	moved         map[FileId]movedFile   //pending files that were renamed
+	rescan        bool                   //the directory watcher lost events, look for files it didn't report
+	rescanFrom    time.Time              //files changed before this were seen by the routine or the last rescan
+	rescanFails   int                    //failed listings, the rescan is retried a few times
 }
 
 // pendingFile is a new file waiting out newFileDelay, its ID finds it again if it is renamed before we open it
@@ -59,6 +63,7 @@ func (wm *WatchManager) SetCloseInactive(d time.Duration) {
 // houseTicker drives launchPending, PruneDeleted and CloseInactive. Pruning runs even with both options off, so a
 // follower of a deleted file can't keep its name looking followed for long
 func (wm *WatchManager) houseTicker() (<-chan time.Time, func()) {
+	wm.rescanFrom = time.Now().Add(-rescanSlack) //the routine starts: files older than this were loaded by Start
 	hk := time.NewTicker(time.Second)
 	return hk.C, hk.Stop
 }
@@ -66,6 +71,7 @@ func (wm *WatchManager) houseTicker() (<-chan time.Time, func()) {
 func (wm *WatchManager) housekeeping() {
 	wm.launchPending()
 	wm.fman.PruneDeleted()
+	wm.rescanMissed() //after PruneDeleted, so a dead follower doesn't keep its path looking followed
 	wm.fman.CloseInactive()
 }
 
@@ -176,3 +182,105 @@ func (wm *WatchManager) removedFile(name string) (bool, error) {
 	}
 	return wm.deleteWatchedFile(name)
 }
+
+// eventsMissed marks a directory watcher error: an overflow or a failed read drops events, which may include the
+// only Create, Rename or Remove a file gets
+func (wm *WatchManager) eventsMissed() {
+	wm.rescan = true
+}
+
+// logOverflow reports a directory watcher overflow; the rescan recovers what it dropped
+func (wm *WatchManager) logOverflow(err error) {
+	wm.logger.Warn("directory change notifications overflowed, rescanning watched directories", log.KVErr(err))
+}
+
+// rescanTries bounds retries of a rescan whose directory listing fails
+const rescanTries = 5
+
+// rescanMissed lists the watched directories after the directory watcher lost events. It re-keys followed files
+// renamed meanwhile, starts wanted files changed since the last rescan that we have never seen or whose follower
+// holds another file, and adds new subdirectories of recursive watches. The listing opens no files.
+func (wm *WatchManager) rescanMissed() {
+	if !wm.rescan {
+		return
+	}
+	start := time.Now()
+	wm.mtx.Lock()
+	dirs := make(map[string][]WatchConfig, len(wm.watched))
+	for d, cfgs := range wm.watched {
+		dirs[d] = append([]WatchConfig(nil), cfgs...)
+	}
+	wm.mtx.Unlock()
+	var failed bool
+	for d, cfgs := range dirs {
+		ents, _, err := listDirIds(d)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				failed = true
+				wm.logger.Error("failed to list directory after missed events", log.KV("path", d), log.KVErr(err))
+			}
+			continue
+		}
+		for _, e := range ents {
+			p := filepath.Join(d, e.name)
+			if !e.regular {
+				wm.rescanSubdir(p, cfgs)
+				continue
+			}
+			if old, ok := wm.fman.FollowedAt(p, e.id); ok {
+				if err := wm.renameWatchedFile(old); err != nil {
+					wm.logger.Error("failed to track file renamed during missed events", log.KV("path", p), log.KVErr(err))
+				}
+			}
+		}
+		for _, e := range ents {
+			p := filepath.Join(d, e.name)
+			if !e.regular || wm.isPending(p) {
+				continue
+			}
+			missed, rotated := wm.fman.Missed(p, e.id)
+			if !missed || (!rotated && e.changed.Before(wm.rescanFrom)) {
+				continue //tracked, or older than the routine or the last rescan, so Start or the routine saw it
+			}
+			if wm.deferNewFile(p) {
+				continue
+			}
+			if ok, err := wm.watchNewFile(p); err != nil {
+				wm.logger.Error("failed to watch file missed in an overflow", log.KV("path", p), log.KVErr(err))
+			} else if ok {
+				wm.fman.MarkRescanned(e.id)
+				wm.logger.Info("watching file missed in an overflow", log.KV("path", p))
+			}
+		}
+	}
+	if failed && wm.rescanFails < rescanTries {
+		wm.rescanFails++
+		return //keep rescan and rescanFrom, try again next tick
+	}
+	wm.rescan, wm.rescanFails = false, 0
+	wm.rescanFrom = start.Add(-rescanSlack)
+}
+
+// rescanSubdir adds a subdirectory of a recursive watch whose Create was lost
+func (wm *WatchManager) rescanSubdir(p string, cfgs []WatchConfig) {
+	wm.mtx.Lock()
+	_, watched := wm.watched[p]
+	wm.mtx.Unlock()
+	if watched {
+		return
+	}
+	for _, c := range cfgs {
+		if !c.Recursive {
+			continue
+		}
+		c.BaseDir = p
+		if err := wm.Add(c); err != nil {
+			wm.logger.Error("failed to add watcher for new directory", log.KV("path", p), log.KVErr(err))
+		} else {
+			wm.logger.Info("adding watcher for subdirectory missed in an overflow", log.KV("path", p))
+		}
+	}
+}
+
+// rescanSlack overlaps rescans so a file changed while one runs is caught by the next
+const rescanSlack = 5 * time.Second

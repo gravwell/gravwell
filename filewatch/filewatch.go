@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -138,7 +139,10 @@ func (wm *WatchManager) Close() error {
 	wm.mtx.Lock()
 	defer wm.cancel() //cancel the context dead last
 	if wm.watcher != nil {
-		if err := wm.watcher.Close(); err != nil {
+		if err := closeWatcher(wm.watcher); err != nil {
+			if wm.fman != nil {
+				wm.fman.FlushStates() //the routine may never exit, keep the offsets we read to
+			}
 			wm.mtx.Unlock()
 			return err
 		}
@@ -205,13 +209,7 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 	if existing, ok := wm.watched[c.BaseDir]; !ok {
 		doAdd = true
 	} else {
-		doAdd = true
-		for _, e := range existing {
-			if e == c {
-				doAdd = false
-				break
-			}
-		}
+		doAdd = !slices.Contains(existing, c)
 	}
 
 	if doAdd {
@@ -503,19 +501,11 @@ watchRoutine:
 			}
 
 			if err == fsnotify.ErrEventOverflow {
-				// grab the current value of the queue depth
-				d, rerr := os.ReadFile(MAX_QUEUED_EVENTS_PATH)
-				if rerr != nil {
-					// ignore the error but let us know please
-					d = []byte(fmt.Sprintf("could not read from %v", MAX_QUEUED_EVENTS_PATH))
-				}
-				wm.logger.Error("Filesystem notification error. Events are being dropped. Increase the queued events kernel parameter or decrease the number of tracked files.",
-					log.KVErr(err),
-					log.KV("max_queued_events", string(d)),
-					log.KV("help", "https://docs.gravwell.io/ingesters/file_follow.html#kernel-parameter-tuning"))
+				wm.logOverflow(err)
 			} else {
 				wm.logger.Error("fsnotify event queue error", log.KVErr(err)) //log it and continue
 			}
+			wm.eventsMissed()
 			err = nil
 		case evt, ok := <-wm.watcher.Events:
 			if !ok {

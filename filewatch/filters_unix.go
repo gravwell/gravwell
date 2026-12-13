@@ -1,5 +1,4 @@
 //go:build linux || darwin
-// +build linux darwin
 
 /*************************************************************************
  * Copyright 2026 Gravwell, Inc. All rights reserved.
@@ -29,6 +28,7 @@ func (f *FilterManager) forgetClosedIn(string)                           {}
 func (f *FilterManager) drainRenamedClosed(string)                       {}
 func (f *FilterManager) dropUnusedState(FileName, *int64)                {}
 func (f *FilterManager) waitDrains()                                     {}
+func (f *FilterManager) rescanStarted(FileId) bool                       { return false }
 
 // renameLookup is the shared lookup elsewhere
 func (f *FilterManager) renameLookup(dir string, mtchs []string, id FileId) (string, bool) {
