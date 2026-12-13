@@ -29,6 +29,7 @@ type wmPlatform struct {
 	rescanFrom    time.Time              //files changed before this were seen by the routine or the last rescan
 	rescanFails   int                    //failed listings, the rescan is retried a few times
 	rescanLast    time.Time              //rescans are spaced out, an overflow storm would otherwise rescan nonstop
+	dirsLater     []WatchConfig          //new subdirectories to add once the event queue drains, see addDir
 }
 
 // pendingFile is a new file waiting out newFileDelay, its ID finds it again if it is renamed before we open it
@@ -70,6 +71,7 @@ func (wm *WatchManager) houseTicker() (<-chan time.Time, func()) {
 }
 
 func (wm *WatchManager) housekeeping() {
+	wm.addDirsLater()
 	wm.launchPending()
 	wm.fman.PruneDeleted()
 	wm.rescanMissed() //after PruneDeleted, so a dead follower doesn't keep its path looking followed
@@ -253,7 +255,6 @@ func (wm *WatchManager) rescanMissed() {
 			if ok, err := wm.watchNewFile(p); err != nil {
 				wm.logger.Error("failed to watch file missed in an overflow", log.KV("path", p), log.KVErr(err))
 			} else if ok {
-				wm.fman.MarkRescanned(e.id)
 				wm.logger.Info("watching file missed in an overflow", log.KV("path", p))
 			}
 		}
@@ -283,7 +284,7 @@ func (wm *WatchManager) rescanSubdir(p string, cfgs []WatchConfig) (done bool) {
 	}
 	if !recursive {
 		return true
-	} else if len(wm.watcher.Events) > cap(wm.watcher.Events)/2 {
+	} else if wm.queueBusy() {
 		return false
 	}
 	for _, c := range cfgs {
@@ -302,3 +303,30 @@ func (wm *WatchManager) rescanSubdir(p string, cfgs []WatchConfig) (done bool) {
 
 // rescanSlack overlaps rescans so a file changed while one runs is caught by the next
 const rescanSlack = 5 * time.Second
+
+// queueBusy reports an event queue over half full. Adding a watch waits on the watcher's reader, which blocks once the
+// queue is full until this routine drains it, so the routine must not add watches then
+func (wm *WatchManager) queueBusy() bool {
+	return len(wm.watcher.Events) > cap(wm.watcher.Events)/2
+}
+
+// addDir adds a new subdirectory of a recursive watch, or keeps it for housekeeping while the event queue is busy;
+// adding it later loads the files already in it
+func (wm *WatchManager) addDir(c WatchConfig) error {
+	if wm.queueBusy() {
+		wm.dirsLater = append(wm.dirsLater, c)
+		return nil
+	}
+	return wm.Add(c)
+}
+
+// addDirsLater adds the subdirectories addDir put off, once the event queue has drained
+func (wm *WatchManager) addDirsLater() {
+	for len(wm.dirsLater) > 0 && !wm.queueBusy() {
+		c := wm.dirsLater[0]
+		wm.dirsLater = wm.dirsLater[1:]
+		if err := wm.Add(c); err != nil {
+			wm.logger.Error("failed to add watcher for new directory", log.KV("path", c.BaseDir), log.KVErr(err))
+		}
+	}
+}

@@ -529,7 +529,7 @@ watchRoutine:
 						}
 						parent.BaseDir = evt.Name
 						wm.logger.Info("adding watcher for subdirectory", log.KV("path", evt.Name), log.KV("patterns", parent.FileFilter))
-						if err := wm.Add(parent); err != nil {
+						if err := wm.addDir(parent); err != nil {
 							wm.logger.Error("failed to add watcher for new directory", log.KV("path", evt.Name), log.KVErr(err))
 							continue
 						}

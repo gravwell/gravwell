@@ -30,6 +30,7 @@ func (wm *WatchManager) isPending(string) bool                   { return false 
 func (wm *WatchManager) dropPending(string)                      {}
 func (wm *WatchManager) pendingRenamed(string)                   {}
 func (wm *WatchManager) eventsMissed()                           {}
+func (wm *WatchManager) addDir(c WatchConfig) error              { return wm.Add(c) }
 
 // removedFile stops following a removed file
 func (wm *WatchManager) removedFile(name string) (bool, error) { return wm.deleteWatchedFile(name) }

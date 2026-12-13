@@ -28,7 +28,8 @@ func (f *FilterManager) forgetClosedIn(string)                           {}
 func (f *FilterManager) drainRenamedClosed(string)                       {}
 func (f *FilterManager) dropUnusedState(FileName, *int64)                {}
 func (f *FilterManager) waitDrains()                                     {}
-func (f *FilterManager) rescanStarted(FileId) bool                       { return false }
+func (f *FilterManager) startedHere(FileId, string) bool                 { return false }
+func (f *FilterManager) noteStarted(FileId, string)                      {}
 func (f *FilterManager) Poke(string)                                     {} //followers watch their own files
 
 // renameLookup is the shared lookup elsewhere

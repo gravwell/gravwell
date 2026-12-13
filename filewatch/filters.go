@@ -473,6 +473,7 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 				flw.setFileName(nid)
 				f.states[nid] = st
 				f.followers[nid] = flw
+				f.drainRenamedClosed(p) //a closed file this rename replaced
 				if replaced != nil && replaced != flw {
 					if err := replaced.Close(); err != nil {
 						return err
@@ -597,8 +598,8 @@ func (f *FilterManager) launchFollowers(fpath string, deleteState bool) (ok bool
 		return false, err
 	}
 	resume := f.closedFor(fpath, id)
-	if deleteState && f.rescanStarted(id) {
-		deleteState = false //a late Create for a file an overflow rescan already started
+	if deleteState && f.startedHere(id, fpath) {
+		deleteState = false //a late Create for a file we already started here
 	}
 
 	//check if this is just a renaming
@@ -666,6 +667,7 @@ FILTER_LOOP:
 		if cf != nil {
 			f.resumeClosed(cf, fpath)
 		}
+		f.noteStarted(id, fpath)
 		ok = true
 	}
 	return ok, errors.Join(errs...)
@@ -725,6 +727,7 @@ func (f *FilterManager) checkRename(fpath string, id FileId) (isRename bool, err
 					v.setFileName(k)
 					f.states[k] = v.state
 					f.followers[k] = v
+					f.drainRenamedClosed(fpath) //a closed file this rename replaced
 					isRename = true
 					if replaced != nil && replaced != v {
 						if err = replaced.Close(); err != nil {

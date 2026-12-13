@@ -383,6 +383,10 @@ func closeWatcher(w *fsnotify.Watcher) error {
 	}
 }
 
+// followerTick is how often a follower reads without a poke: it has no watcher, and a write's notification can
+// be late or dropped in an overflow
+const followerTick = 500 * time.Millisecond
+
 // newFollowerWatcher is nil: a watcher here covers the whole directory, so each follower's would process every change
 // in a busy folder, overflow, and could hang closing. The WatchManager's watcher pokes followers on writes instead
 func newFollowerWatcher() (*fsnotify.Watcher, error) { return nil, nil }

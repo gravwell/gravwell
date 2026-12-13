@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 // floodDir creates and deletes n long-named files, far more change records than a 64 KB watch buffer holds
@@ -218,4 +220,69 @@ func TestRescanRecursiveSubdir(t *testing.T) {
 	appendNamed(t, filepath.Join(sub, "x.log"), "x", 4)
 	rescan(w)
 	steady(t, lh, 4)
+}
+
+// TestLateCreateKeepsOffset handles a Create that arrives after the file was already read and expunged, as when the
+// routine falls behind: it must not read the file again. A new file under the same name still starts at the top
+func TestLateCreateKeepsOffset(t *testing.T) {
+	dir, w, lh := rescanWatcher(t, false)
+	p := filepath.Join(dir, "job.log")
+	appendNamed(t, p, "a", 5)
+	if _, err := w.fman.LoadFile(p); err != nil {
+		t.Fatal(err)
+	}
+	steady(t, lh, 5)
+	w.fman.mtx.Lock()
+	_, err := w.fman.nolockRemoveFollower(p, false) //expunged over Max-Files-Watched, offset kept
+	w.fman.mtx.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.watchNewFile(p); err != nil { //its late Create
+		t.Fatal(err)
+	}
+	appendNamed(t, p, "b", 2)
+	steady(t, lh, 7)
+	if err = os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	waitWithin(t, 5*time.Second, "deleted file released", func() bool { //legacy delete keeps the name until then
+		w.fman.PruneDeleted()
+		return w.Followers() == 0
+	})
+	appendNamed(t, p, "c", 3) //a new file took the name
+	if _, err = w.watchNewFile(p); err != nil {
+		t.Fatal(err)
+	}
+	steady(t, lh, 10)
+	if miss := lh.missing("c", 3); miss != 0 {
+		t.Fatalf("%d lines of the new file missing", miss)
+	}
+}
+
+// TestAddDirWaitsForBusyQueue puts off a new subdirectory while the event queue is over half full: adding a watch
+// waits on the watcher's reader, which a full queue blocks, so adding it from the routine then would deadlock
+func TestAddDirWaitsForBusyQueue(t *testing.T) {
+	dir, w, lh := rescanWatcher(t, true)
+	sub := filepath.Join(dir, "2026-12-13")
+	if err := os.Mkdir(sub, 0750); err != nil {
+		t.Fatal(err)
+	}
+	appendNamed(t, filepath.Join(sub, "x.log"), "x", 3)
+	for len(w.watcher.Events) <= cap(w.watcher.Events)/2 {
+		w.watcher.Events <- fsnotify.Event{Name: filepath.Join(dir, "noise.tmp"), Op: fsnotify.Write}
+	}
+	c := WatchConfig{ConfigName: bName, BaseDir: sub, FileFilter: `*.log`, Hnd: lh, Recursive: true}
+	if err := w.addDir(c); err != nil {
+		t.Fatal(err)
+	}
+	w.housekeeping()
+	if w.Followers() != 0 {
+		t.Fatal("added a watch while the event queue was busy")
+	}
+	for len(w.watcher.Events) > 0 {
+		<-w.watcher.Events
+	}
+	w.housekeeping()
+	steady(t, lh, 3)
 }

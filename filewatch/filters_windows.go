@@ -35,7 +35,8 @@ type fmPlatform struct {
 	closedByKey   map[FileName]*closedFile
 	closedByPath  map[string][]*closedFile //last path each was seen at, kept after a new file takes the name
 	drains        sync.WaitGroup
-	rescanned     map[FileId]time.Time //files an overflow rescan started, so their late Create resumes them
+	started       map[FileId]startedAt //where each file was last started, so a late Create for it resumes it
+	startedPrune  time.Time
 }
 
 // closedFile remembers a file that Close-Inactive closed, so a rename or a new file under its name is recognized
@@ -560,27 +561,35 @@ func (f *FilterManager) FollowedIDs() map[FileId]string {
 	return ids
 }
 
-// MarkRescanned records a file an overflow rescan is starting and forgets ones started more than an hour ago
-func (f *FilterManager) MarkRescanned(id FileId) {
-	f.mtx.Lock()
-	defer f.mtx.Unlock()
-	now := time.Now()
-	if f.rescanned == nil {
-		f.rescanned = map[FileId]time.Time{}
-	}
-	for k, t := range f.rescanned {
-		if now.Sub(t) > time.Hour {
-			delete(f.rescanned, k)
-		}
-	}
-	f.rescanned[id] = now
+// startedAt is where and when a follower was last started on a file
+type startedAt struct {
+	path string
+	at   time.Time
 }
 
-// rescanStarted reports a file an overflow rescan started; its Create may still be queued and must not reset the
-// offset we already read to. The caller MUST hold the lock
-func (f *FilterManager) rescanStarted(id FileId) bool {
-	_, ok := f.rescanned[id]
-	return ok
+// noteStarted records that a follower started on file id at fpath, forgetting files started over an hour ago.
+// Caller MUST HOLD THE LOCK
+func (f *FilterManager) noteStarted(id FileId, fpath string) {
+	now := time.Now()
+	if f.started == nil {
+		f.started = map[FileId]startedAt{}
+	}
+	if now.Sub(f.startedPrune) > time.Minute {
+		f.startedPrune = now
+		for k, v := range f.started {
+			if now.Sub(v.at) > time.Hour {
+				delete(f.started, k)
+			}
+		}
+	}
+	f.started[id] = startedAt{path: fpath, at: now}
+}
+
+// startedHere reports a file we already started at fpath. A Create for it is late, queued behind events we fell behind
+// on while an overflow rescan or a Write started it, and must not reset the offset read to. Caller MUST HOLD THE LOCK
+func (f *FilterManager) startedHere(id FileId, fpath string) bool {
+	s, ok := f.started[id]
+	return ok && s.path == fpath
 }
 
 // Poke has the followers of fpath read now; they have no watcher of their own here

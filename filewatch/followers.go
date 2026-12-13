@@ -403,7 +403,7 @@ func (f *follower) routine() {
 	defer func(r *int32) {
 		atomic.CompareAndSwapInt32(r, 1, 0)
 	}(&f.running)
-	tckr := time.NewTicker(tickInterval)
+	tckr := time.NewTicker(followerTick)
 	defer tckr.Stop()
 
 	if err := f.processLines(false, false, false); err != nil {
@@ -441,7 +441,7 @@ routineLoop:
 				}
 				return
 			}
-			tckr.Reset(tickInterval)
+			tckr.Reset(followerTick)
 		case evt, ok := <-fsEvents:
 			if !ok {
 				break routineLoop
@@ -464,7 +464,7 @@ routineLoop:
 					}
 					return
 				}
-				tckr.Reset(tickInterval)
+				tckr.Reset(followerTick)
 			}
 		case <-tckr.C:
 			if f.releaseIfDeleted() {
