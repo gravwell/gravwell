@@ -574,6 +574,8 @@ watchRoutine:
 					if ok {
 						wm.logger.Info("watching file", log.KV("path", evt.Name))
 					}
+				} else {
+					wm.fman.Poke(evt.Name)
 				}
 			}
 		case <-tckr.C:

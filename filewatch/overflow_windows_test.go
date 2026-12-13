@@ -19,8 +19,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/fsnotify/fsnotify"
 )
 
 // floodDir creates and deletes n long-named files, far more change records than a 64 KB watch buffer holds
@@ -33,29 +31,6 @@ func floodDir(t *testing.T, dir string, n int) {
 			t.Fatal(err)
 		}
 		os.Remove(x)
-	}
-}
-
-// parkOnError leaves a stopped follower's watcher reader blocked sending an overflow error nobody reads, as after
-// the routine exits in a busy directory: a rename parks the reader on an event, the flood overflows the directory
-// buffer meanwhile, and taking the events lets the reader reach the overflow
-func parkOnError(t *testing.T, fl *follower, dir string) {
-	t.Helper()
-	if err := os.Rename(fl.FilePath, filepath.Join(dir, "g.log")); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(200 * time.Millisecond)
-	floodDir(t, dir, 4000)
-	for n := 0; ; n++ {
-		select {
-		case <-fl.fsn.Events:
-			continue
-		case <-time.After(500 * time.Millisecond):
-		}
-		if n == 0 {
-			t.Fatal("no event from the rename")
-		}
-		return
 	}
 }
 
@@ -73,61 +48,49 @@ func closeWithin(t *testing.T, fl *follower, d time.Duration) {
 	}
 }
 
-// TestFollowerCloseWithUnreadOverflow closes a follower whose watcher is stuck sending an overflow error; fsnotify's
-// reader takes Close's signal there and plain Close never returns
-func TestFollowerCloseWithUnreadOverflow(t *testing.T) {
+// TestFollowerHasNoWatcher checks a follower here has no directory watcher of its own, so a busy folder can't
+// overflow it or hang its Close, and that it still reads new lines
+func TestFollowerHasNoWatcher(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "f.log")
 	appendNamed(t, p, "a", 10)
-	lh := newSafeTrackingLH()
+	lh := newTraceLH()
 	fl, err := NewFollower(FollowerConfig{BaseName: bName, FilePath: p, State: new(int64), Handler: lh})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fl.fsn != nil {
+		t.Fatal("follower has its own watcher")
 	}
 	if err = fl.Start(); err != nil {
 		t.Fatal(err)
 	}
 	waitWithin(t, 5*time.Second, "first lines", func() bool { return lh.count() == 10 })
-	if err = fl.Stop(); err != nil {
-		t.Fatal(err)
-	}
-	parkOnError(t, fl, dir)
-	closeWithin(t, fl, 20*time.Second)
+	floodDir(t, dir, 4000)
+	appendNamed(t, p, "b", 10)
+	waitWithin(t, 3*tickInterval, "lines after the flood", func() bool { return lh.missing("b", 10) == 0 })
+	closeWithin(t, fl, 5*time.Second)
 }
 
-// TestFollowerKeepsReadingAfterOverflow overflows a running follower's watcher while its handler is blocked; the
-// follower must keep reading the file afterwards instead of ending on the overflow error
-func TestFollowerKeepsReadingAfterOverflow(t *testing.T) {
+// TestFollowerPoke reads new lines as soon as the WatchManager pokes, not at the next tick
+func TestFollowerPoke(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "f.log")
-	lh := &gateLH{traceLH: newTraceLH(), slow: "f.log", gate: make(chan struct{})}
 	appendNamed(t, p, "a", 1)
+	lh := newTraceLH()
 	fl, err := NewFollower(FollowerConfig{BaseName: bName, FilePath: p, State: new(int64), Handler: lh})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = fl.Start(); err != nil {
-		close(lh.gate)
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond) //blocked on the first line
-	q := filepath.Join(dir, "g.log")
-	if err = os.Rename(p, q); err != nil { //events the blocked routine can't take, so the reader parks on them
-		t.Fatal(err)
-	}
-	if err = os.Rename(q, p); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(200 * time.Millisecond)
-	floodDir(t, dir, 4000)
-	close(lh.gate)
-	time.Sleep(time.Second) //the routine takes the event, then the overflow
-	if !fl.Running() {
-		t.Fatalf("follower routine ended: %v", fl.err)
-	}
-	appendNamed(t, p, "b", 10)
-	waitWithin(t, 3*tickInterval, "lines after the overflow", func() bool { return lh.missing("b", 10) == 0 })
-	closeWithin(t, fl, 20*time.Second)
+	defer fl.Close()
+	waitWithin(t, 5*time.Second, "first line", func() bool { return lh.count() == 1 })
+	time.Sleep(200 * time.Millisecond) //just after the routine's first read, its tick is ~5s away
+	appendNamed(t, p, "b", 5)
+	fl.Poke()
+	waitWithin(t, tickInterval/2, "lines after a poke", func() bool { return lh.missing("b", 5) == 0 })
 }
 
 // rescanWatcher is a watch manager whose routine never runs, so its directory events go unhandled as in an overflow
@@ -255,13 +218,4 @@ func TestRescanRecursiveSubdir(t *testing.T) {
 	appendNamed(t, filepath.Join(sub, "x.log"), "x", 4)
 	rescan(w)
 	steady(t, lh, 4)
-}
-
-// TestWatchErrorsRecoverable keeps a follower going on any watcher error, not just ErrEventOverflow
-func TestWatchErrorsRecoverable(t *testing.T) {
-	for _, err := range []error{fsnotify.ErrEventOverflow, errors.New("Windows system assumed buffer larger than it is, events have likely been missed")} {
-		if !watchErrRecoverable(err) {
-			t.Errorf("%v ends the follower", err)
-		}
-	}
 }

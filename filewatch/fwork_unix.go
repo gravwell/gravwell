@@ -78,5 +78,5 @@ func (f *follower) leaveRead()      {}
 // closeWatcher is Close; the inotify backend's close signal can't be lost
 func closeWatcher(w *fsnotify.Watcher) error { return w.Close() }
 
-// watchErrRecoverable is false: any watcher error ends the follower
-func watchErrRecoverable(err error) bool { return false }
+// newFollowerWatcher gives each follower its own inotify watch on its file
+func newFollowerWatcher() (*fsnotify.Watcher, error) { return fsnotify.NewWatcher() }

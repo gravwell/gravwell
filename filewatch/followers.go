@@ -74,7 +74,8 @@ type follower struct {
 	running  int32
 	err      error
 	abortCh  chan bool
-	fsn      *fsnotify.Watcher
+	fsn      *fsnotify.Watcher //nil on windows, where the WatchManager pokes followers instead
+	poke     chan struct{}
 	wg       *sync.WaitGroup
 	lh       handler
 	// infoMtx guards lastAct and FileName. FileName writes also hold the
@@ -117,7 +118,7 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 		return nil, err
 	}
 
-	wtchr, err := fsnotify.NewWatcher()
+	wtchr, err := newFollowerWatcher()
 	if err != nil {
 		lnr.Close()
 		return nil, err
@@ -132,6 +133,7 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 		mtx:      &sync.Mutex{},
 		wg:       &sync.WaitGroup{},
 		fsn:      wtchr,
+		poke:     make(chan struct{}, 1),
 		lh:       cfg.Handler,
 		state:    cfg.State,
 		FileName: FileName{
@@ -261,8 +263,10 @@ func (f *follower) Start() error {
 	if f.abortCh != nil || f.running != 0 {
 		return ErrAlreadyStarted
 	}
-	if err := f.fsn.Add(f.FilePath); err != nil {
-		return err
+	if f.fsn != nil {
+		if err := f.fsn.Add(f.FilePath); err != nil {
+			return err
+		}
 	}
 	f.abortCh = make(chan bool, 1)
 	f.running = 1
@@ -307,6 +311,14 @@ func (f *follower) Close() error {
 		}
 	}
 	return f.err
+}
+
+// Poke has the routine read new lines now, without waiting for its ticker
+func (f *follower) Poke() {
+	select {
+	case f.poke <- struct{}{}:
+	default:
+	}
 }
 
 func (f *follower) Running() bool {
@@ -403,6 +415,11 @@ func (f *follower) routine() {
 	}
 	delC, delStop := deleteCheckTicker()
 	defer delStop()
+	var fsEvents <-chan fsnotify.Event
+	var fsErrors <-chan error
+	if f.fsn != nil {
+		fsEvents, fsErrors = f.fsn.Events, f.fsn.Errors
+	}
 routineLoop:
 	for {
 		select {
@@ -410,16 +427,22 @@ routineLoop:
 			if f.releaseIfDeleted() {
 				return
 			}
-		case err, ok := <-f.fsn.Errors:
+		case err, ok := <-fsErrors:
 			if !ok {
 				break routineLoop
 			}
-			if watchErrRecoverable(err) {
-				continue //events were dropped, the ticker reads what we missed
-			}
 			f.err = err
 			break routineLoop
-		case evt, ok := <-f.fsn.Events:
+		case <-f.poke: //the WatchManager saw a write
+			if err := f.processLines(true, false, false); err != nil {
+				f.lnr.Close()
+				if !os.IsNotExist(err) {
+					f.err = err
+				}
+				return
+			}
+			tckr.Reset(tickInterval)
+		case evt, ok := <-fsEvents:
 			if !ok {
 				break routineLoop
 			}

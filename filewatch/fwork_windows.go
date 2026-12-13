@@ -359,6 +359,9 @@ var closeBarrier = filepath.Join(os.TempDir(), "gravwell-filewatch-close-barrier
 // closeWatcher closes w even when nobody reads its channels. fsnotify's Windows reader drops Close's signal if it is
 // sending an error at the time, then never returns, so drain both channels and let the reader clear its backlog first
 func closeWatcher(w *fsnotify.Watcher) error {
+	if w == nil {
+		return nil
+	}
 	go func() {
 		for range w.Events {
 		}
@@ -380,8 +383,6 @@ func closeWatcher(w *fsnotify.Watcher) error {
 	}
 }
 
-// watchErrRecoverable is true: a follower watches its whole directory here, and its watcher's errors (overflows,
-// missed events, read failures) only mean events were lost; the ticker catches up and the delete check finds removals
-func watchErrRecoverable(err error) bool {
-	return err != nil
-}
+// newFollowerWatcher is nil: a watcher here covers the whole directory, so each follower's would process every change
+// in a busy folder, overflow, and could hang closing. The WatchManager's watcher pokes followers on writes instead
+func newFollowerWatcher() (*fsnotify.Watcher, error) { return nil, nil }

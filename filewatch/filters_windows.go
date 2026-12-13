@@ -547,16 +547,17 @@ func (f *FilterManager) Missed(fpath string, id FileId) (missed, rotated bool) {
 	return
 }
 
-// FollowedAt returns the path a follower of file id is kept under, if it isn't fpath: a rename whose events were lost
-func (f *FilterManager) FollowedAt(fpath string, id FileId) (string, bool) {
+// FollowedIDs maps the file ID of each live follower to the path it is kept under
+func (f *FilterManager) FollowedIDs() map[FileId]string {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
+	ids := make(map[FileId]string, len(f.followers))
 	for k, flw := range f.followers {
-		if k.FilePath != fpath && flw.FileId() == id && !flw.Deleted() {
-			return k.FilePath, true
+		if !flw.Deleted() {
+			ids[flw.FileId()] = k.FilePath
 		}
 	}
-	return "", false
+	return ids
 }
 
 // MarkRescanned records a file an overflow rescan is starting and forgets ones started more than an hour ago
@@ -580,4 +581,15 @@ func (f *FilterManager) MarkRescanned(id FileId) {
 func (f *FilterManager) rescanStarted(id FileId) bool {
 	_, ok := f.rescanned[id]
 	return ok
+}
+
+// Poke has the followers of fpath read now; they have no watcher of their own here
+func (f *FilterManager) Poke(fpath string) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	for _, v := range f.filters {
+		if flw, ok := f.followers[FileName{BaseName: v.bname, FilePath: fpath}]; ok {
+			flw.Poke()
+		}
+	}
 }
