@@ -20,6 +20,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/fsnotify/fsnotify"
 	"golang.org/x/sys/windows"
 )
 
@@ -263,11 +264,15 @@ type dirEntryId struct {
 	name    string
 	id      FileId
 	regular bool
+	changed time.Time //latest of creation, write and change time; a move or rename updates only change time
 }
 
 // FILE_ID_BOTH_DIR_INFO field offsets
 const (
 	fidbNextOffset  = 0
+	fidbCreation    = 8
+	fidbLastWrite   = 24
+	fidbChange      = 32
 	fidbAttributes  = 56
 	fidbNameLength  = 60
 	fidbFileId      = 96
@@ -313,6 +318,7 @@ func listDirIds(dir string) (ents []dirEntryId, partial bool, err error) {
 					name:    name,
 					id:      FileId{Major: vol, Minor: binary.LittleEndian.Uint64(e[fidbFileId:])},
 					regular: attrs&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) == 0,
+					changed: latestFiletime(e[fidbCreation:], e[fidbLastWrite:], e[fidbChange:]),
 				}
 				if ent.regular && (ent.id.Minor == 0 || ent.id.Minor == ^uint64(0)) {
 					//FAT has no IDs in listings, and ReFS gives -1 when its 128 bit ID doesn't fit: ask the file
@@ -330,3 +336,60 @@ func listDirIds(dir string) (ents []dirEntryId, partial bool, err error) {
 		}
 	}
 }
+
+// latestFiletime returns the latest of several little endian FILETIMEs
+func latestFiletime(fts ...[]byte) (t time.Time) {
+	for _, b := range fts {
+		ft := windows.Filetime{LowDateTime: binary.LittleEndian.Uint32(b), HighDateTime: binary.LittleEndian.Uint32(b[4:])}
+		if v := time.Unix(0, ft.Nanoseconds()); v.After(t) {
+			t = v
+		}
+	}
+	return
+}
+
+// watcherCloseWait bounds closeWatcher, so a stuck fsnotify reader can't hang shutdown or the watch routine
+const watcherCloseWait = 2 * time.Second
+
+var errWatcherCloseTimeout = errors.New("timed out closing a file system watcher")
+
+// closeBarrier never exists; adding it is a round trip through the watcher's reader and changes nothing
+var closeBarrier = filepath.Join(os.TempDir(), "gravwell-filewatch-close-barrier")
+
+// closeWatcher closes w even when nobody reads its channels. fsnotify's Windows reader drops Close's signal if it is
+// sending an error at the time, then never returns, so drain both channels and let the reader clear its backlog first
+func closeWatcher(w *fsnotify.Watcher) error {
+	if w == nil {
+		return nil
+	}
+	go func() {
+		for range w.Events {
+		}
+	}()
+	go func() {
+		for range w.Errors {
+		}
+	}()
+	done := make(chan error, 1)
+	go func() {
+		w.Add(closeBarrier)
+		done <- w.Close()
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(watcherCloseWait):
+		return errWatcherCloseTimeout
+	}
+}
+
+// followerTick is how often a follower reads without a poke: it has no watcher, and a write's notification can
+// be late or dropped in an overflow
+const followerTick = 500 * time.Millisecond
+
+// tickChecksTruncation has the tick check for truncation too; a poke is the only other check, and an overflow drops it
+const tickChecksTruncation = true
+
+// newFollowerWatcher is nil: a watcher here covers the whole directory, so each follower's would process every change
+// in a busy folder, overflow, and could hang closing. The WatchManager's watcher pokes followers on writes instead
+func newFollowerWatcher() (*fsnotify.Watcher, error) { return nil, nil }
