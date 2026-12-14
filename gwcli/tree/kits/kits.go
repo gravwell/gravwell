@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -714,7 +715,7 @@ func build() action.Pair {
 
 			// if a path was given, use that as the icon.
 			// if we are in rebuild and a path wasn't given, do not clobber the prior icon.
-			var iconID string
+			var iconID types.Optional[string]
 			if iconPath := strings.TrimSpace(fields["icon"].Provider.Get()); iconPath != "" {
 				resp, err := connection.Client.CreateFile(types.File{
 					Name:        "Kit Icon (" + fields["name"].Provider.Get() + ")",
@@ -730,9 +731,9 @@ func build() action.Pair {
 					return 0, "", err
 				}
 				clilog.Writer.Info("created icon as file", log.KV("ID", resp.ID), log.KV("path", iconPath))
-				iconID = resp.ID
+				iconID = types.NewOptional(resp.ID)
 			} else if priorKBR != nil && priorKBR.Icon != "" {
-				iconID = priorKBR.Icon
+				iconID = types.NewOptional(priorKBR.Icon)
 			}
 
 			// collect items to embed
@@ -756,7 +757,7 @@ func build() action.Pair {
 				}
 			}
 
-			kbr := types.KitBuildRequest{
+			kbr := types.KitBuildInput{
 				Name:              fields["name"].Provider.Get(),
 				KitID:             fields["kit ID"].Provider.Get(),
 				Readme:            fields["readme"].Provider.Get(),
@@ -777,6 +778,34 @@ func build() action.Pair {
 				AgentSkills:       getSliceOrNil(fields["agent skills"].Provider.Get()),
 				EmbeddedItems:     embed,
 				Icon:              iconID,
+			}
+			// carry over the parts of a rebuild/repack that do not have fields of their own
+			if priorKBR != nil {
+				kbr.Description = types.NewOptional(priorKBR.Description)
+				// Validate refuses pre-6.0 bounds, so drop them (and let MinVersion default) instead.
+				// Stored KBRs use all zeroes for "no maximum"; the input expects it omitted instead.
+				if priorKBR.MinVersion.Major >= 6 {
+					kbr.MinVersion = priorKBR.MinVersion
+				}
+				if priorKBR.MaxVersion.Major >= 6 {
+					kbr.MaxVersion.Set(priorKBR.MaxVersion)
+				}
+				if priorKBR.Banner != "" {
+					kbr.Banner.Set(priorKBR.Banner)
+				}
+				if priorKBR.Cover != "" {
+					kbr.Cover.Set(priorKBR.Cover)
+				}
+				kbr.ScheduledScripts = priorKBR.ScheduledScripts
+				kbr.Dependencies = priorKBR.Dependencies
+				kbr.ConfigMacros = priorKBR.ConfigMacros
+				kbr.AutomationDeployRules = priorKBR.AutomationDeployRules
+			}
+			// the kit's images must be part of its file set
+			for _, img := range []types.Optional[string]{kbr.Icon, kbr.Banner, kbr.Cover} {
+				if id := img.Value(); id != "" && !slices.Contains(kbr.Files, id) {
+					kbr.Files = append(kbr.Files, id)
+				}
 			}
 
 			if err := kbr.Validate(); err != nil {
@@ -860,7 +889,7 @@ func build() action.Pair {
 			AddtlFlags: func() *pflag.FlagSet {
 				fs := &pflag.FlagSet{}
 				fs.Bool("no-clobber", false, "Do not truncate files with matching names. Instead, return an error.")
-				fs.String(buildFlagRebuild, "", "Instead of composing a kit from scratch, re-execute a prior build request by its Kit ID. "+
+				fs.String(buildFlagRebuild, "", "Instead of composing a kit from scratch, re-execute the newest build request for the given Kit ID. "+
 					"As embedded items cannot be selected individually, providing a new path (interactively or "+
 					"via --embedded-items) will clobber (or append to, if --"+buildFlagAppendEmbedded+" is given) existing embedded items.")
 				fs.Bool(buildFlagAppendEmbedded, false, "Only applies when --"+buildFlagRebuild+" or --"+buildFlagRepack+" are specified. "+
@@ -893,16 +922,18 @@ func build() action.Pair {
 				if rebuild != "" && repack != "" {
 					return ft.MutuallyExclusive("--"+buildFlagRebuild, "--"+buildFlagRepack), nil
 				} else if rebuild != "" {
+					// every build stores its own request, so rebuild from the newest
 					lr, err := client.Collect(types.QueryOptions{
-						Filters: []types.Filter{{Key: "KitID", Operation: "=", Values: []any{rebuild}}},
-					}, connection.Client.ListKitBuildHistory, -1)
+						Filters:        []types.Filter{{Key: "KitID", Operation: "=", Values: []any{rebuild}}},
+						OrderBy:        "CreatedAt",
+						OrderDirection: "DESC",
+						Limit:          1,
+					}, connection.Client.ListKitBuildHistory, 1)
 					if err != nil {
 						return "", err
 					}
 					if len(lr) < 1 {
 						return "failed to find any build requests for kitID '" + rebuild + "'", nil
-					} else if len(lr) > 1 {
-						clilog.Writer.Warn("found multiple build requests", log.KV("KitID", rebuild))
 					}
 					priorKBR = &lr[0]
 				} else if repack != "" {
@@ -913,9 +944,7 @@ func build() action.Pair {
 						return "", err
 					}
 					if len(lr) < 1 {
-						return "failed to find any build requests for kitID '" + repack + "'", nil
-					} else if len(lr) > 1 {
-						clilog.Writer.Warn("found multiple build requests", log.KV("KitID", repack))
+						return "failed to find an installed or staged kit with ID '" + repack + "'", nil
 					}
 					from := lr[0]
 					// generate a build request from the named kit
@@ -929,6 +958,7 @@ func build() action.Pair {
 						Icon:         from.Icon,
 						Banner:       from.Banner,
 						Cover:        from.Cover,
+						Dependencies: from.Dependencies,
 					}
 					for _, cm := range from.ConfigMacros {
 						priorKBR.ConfigMacros = append(priorKBR.ConfigMacros, cm.KitConfigMacroCreate)
@@ -1035,8 +1065,7 @@ func collectEmbeddedItems(dirPath string, recur bool) ([]types.KitEmbeddedItem, 
 func buildRequests() action.Pair {
 	return scaffoldlist.NewListAction(
 		"list kit build requests",
-		"Display details about prior kit builds, including their ID so a rebuild request can be issued to "+stylesheet.Path(true, "kits", "build")+"."+
-			"Note that only the most recent build request is stored for each unique kit ID (e.g. \"io.gravwell.foo\").",
+		"Display details about prior kit builds, including their KitID so a rebuild request can be issued to "+stylesheet.Path(true, "kits", "build")+".",
 		types.KitBuildRequest{},
 		func(addtlFlags *pflag.FlagSet, params scaffoldlist.DataParameters) ([]types.KitBuildRequest, error) {
 			return scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListKitBuildHistory)
@@ -1049,7 +1078,7 @@ func buildRequests() action.Pair {
 				IPermissions: []types.Capability{types.KitBuild},
 				XPermissions: []types.Capability{types.KitBuild},
 			},
-			DefaultColumns:    []string{"KitID", "KitVersion", "BuildDate"},
+			DefaultColumns:    []string{"CommonFields.ID", "KitID", "KitVersion", "CommonFields.CreatedAt"},
 			QueryOptionsFlags: scaffold.QOInclude{Everything: true},
 		})
 }
