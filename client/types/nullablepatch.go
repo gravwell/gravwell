@@ -34,7 +34,7 @@ const (
 // The default state is to be omitted.
 //
 // Use it for a PATCH property that is nullable in the representation,
-// or for an exception listed in the api spec (.spectral/null-exceptions.json).
+// or for an exception listed in the api spec.
 //
 // Every NullablePatchIn field MUST be tagged `json:",omitzero"` and MUST NOT be tagged omitempty.
 // Trying to marshal an omitted field without omitzero is an error
