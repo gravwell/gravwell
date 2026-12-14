@@ -33,7 +33,7 @@ const (
 //
 // The default state is to be omitted.
 //
-// Use it for a PATCH property that is nullable in the representation (NULL-DESIGN rule N4),
+// Use it for a PATCH property that is nullable in the representation,
 // or for an exception listed in the api spec (.spectral/null-exceptions.json).
 //
 // Every NullablePatchIn field MUST be tagged `json:",omitzero"` and MUST NOT be tagged omitempty.
