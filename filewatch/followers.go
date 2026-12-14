@@ -474,7 +474,7 @@ routineLoop:
 			//this is purely to deal with race conditions where lines come in when we are starting up
 			//causing us to miss the event
 			//this whole process is kind of racy, so every iteration we attempt to process lines
-			if err := f.processLines(false, false, true); err != nil {
+			if err := f.processLines(tickChecksTruncation, false, true); err != nil {
 				f.lnr.Close()
 				if !os.IsNotExist(err) {
 					f.err = err

@@ -387,6 +387,9 @@ func closeWatcher(w *fsnotify.Watcher) error {
 // be late or dropped in an overflow
 const followerTick = 500 * time.Millisecond
 
+// tickChecksTruncation has the tick check for truncation too; a poke is the only other check, and an overflow drops it
+const tickChecksTruncation = true
+
 // newFollowerWatcher is nil: a watcher here covers the whole directory, so each follower's would process every change
 // in a busy folder, overflow, and could hang closing. The WatchManager's watcher pokes followers on writes instead
 func newFollowerWatcher() (*fsnotify.Watcher, error) { return nil, nil }

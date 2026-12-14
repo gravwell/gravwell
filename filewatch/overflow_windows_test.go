@@ -95,6 +95,33 @@ func TestFollowerPoke(t *testing.T) {
 	waitWithin(t, tickInterval/2, "lines after a poke", func() bool { return lh.missing("b", 5) == 0 })
 }
 
+// TestTickNoticesTruncation truncates a followed file and rewrites less than was there, with no poke as when an
+// overflow drops the write: the tick must start over at 0 instead of waiting past the old offset (#3513)
+func TestTickNoticesTruncation(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "f.log")
+	appendNamed(t, p, "a", 20)
+	lh := newTraceLH()
+	fl, err := NewFollower(FollowerConfig{BaseName: bName, FilePath: p, State: new(int64), Handler: lh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = fl.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer fl.Close()
+	waitWithin(t, 5*time.Second, "first lines", func() bool { return lh.count() == 20 })
+	if err = os.Truncate(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	appendNamed(t, p, "b", 3)
+	waitWithin(t, 5*followerTick, "lines after the truncation", func() bool { return lh.missing("b", 3) == 0 })
+	time.Sleep(2 * followerTick)
+	if n := lh.count(); n != 23 {
+		t.Fatalf("got %d lines, want 23", n)
+	}
+}
+
 // rescanWatcher is a watch manager whose routine never runs, so its directory events go unhandled as in an overflow
 func rescanWatcher(t *testing.T, recursive bool) (string, *WatchManager, *traceLH) {
 	t.Helper()

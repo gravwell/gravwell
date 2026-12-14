@@ -81,5 +81,8 @@ func closeWatcher(w *fsnotify.Watcher) error { return w.Close() }
 // followerTick is how often a follower reads without an event; its own watcher reports writes
 var followerTick = tickInterval
 
+// tickChecksTruncation is false: the follower's own watcher reports the write after a truncation
+const tickChecksTruncation = false
+
 // newFollowerWatcher gives each follower its own inotify watch on its file
 func newFollowerWatcher() (*fsnotify.Watcher, error) { return fsnotify.NewWatcher() }
