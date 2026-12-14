@@ -11,9 +11,12 @@ package types
 import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gravwell/gravwell/v4/utils/jsoncompat"
 )
 
 func TestRangeTimeframeJSON(t *testing.T) {
@@ -129,19 +132,17 @@ func TestTimeframeDecode(t *testing.T) {
 		in   string
 		want Timeframe
 	}{
-		{"range without Timezone", `{"Kind":"range","Start":"NOW-1h","End":"NOW"}`,
-			Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"}},
 		{"range with null Timezone", `{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":null}`,
 			Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"}},
 		{"range with Timezone", `{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":"America/Denver"}`,
 			Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: NewNullable("America/Denver")}},
+		{"names in any case", `{"kind":"range","start":"NOW-1h","end":"NOW","timezone":"America/Denver"}`,
+			Timeframe{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: NewNullable("America/Denver")}},
 		{"preview", `{"Kind":"preview"}`, Timeframe{Kind: TimeframeKindPreview}},
 	}
-	for _, tt := range tests {
-		for lib, unmarshal := range map[string]func([]byte, any) error{
-			"v1": json.Unmarshal,
-			"v2": func(b []byte, v any) error { return jsonv2.Unmarshal(b, v) },
-		} {
+
+	for lib, unmarshal := range timeframeUnmarshalers {
+		for _, tt := range tests {
 			t.Run(tt.name+"/"+lib, func(t *testing.T) {
 				var got Timeframe
 				if err := unmarshal([]byte(tt.in), &got); err != nil {
@@ -152,6 +153,87 @@ func TestTimeframeDecode(t *testing.T) {
 					t.Fatalf("got %+v, want %+v", got, tt.want)
 				}
 			})
+		}
+	}
+}
+
+var timeframeUnmarshalers = map[string]func([]byte, any) error{
+	"v1": json.Unmarshal,
+	"v2": func(b []byte, v any) error { return jsonv2.Unmarshal(b, v, jsoncompat.Opts) },
+}
+
+func TestTimeframeDecodeMissingTimezone(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		into func() any
+	}{
+		{"range", `{"Kind":"range","Start":"NOW-1h","End":"NOW"}`, func() any { return new(Timeframe) }},
+		{"lowercase kind", `{"kind":"range","start":"NOW-1h","end":"NOW"}`, func() any { return new(Timeframe) }},
+		{"in an Optional", `{"Timeframe":{"Kind":"range","Start":"NOW-1h","End":"NOW"}}`,
+			func() any { return new(struct{ Timeframe Optional[Timeframe] }) }},
+		{"in a Nullable", `{"Timeframe":{"Kind":"range","Start":"NOW-1h","End":"NOW"}}`,
+			func() any { return new(struct{ Timeframe Nullable[Timeframe] }) }},
+		{"in a map", `{"a":{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":null},"b":{"Kind":"range","Start":"NOW-1h","End":"NOW"}}`,
+			func() any { return new(map[string]Timeframe) }},
+		{"behind a pointer", `{"Kind":"range","Start":"NOW-1h","End":"NOW"}`, func() any { return new(*Timeframe) }},
+	}
+
+	for lib, unmarshal := range timeframeUnmarshalers {
+		for _, tt := range tests {
+			t.Run(lib+"/"+tt.name, func(t *testing.T) {
+				err := unmarshal([]byte(tt.in), tt.into())
+				if !errors.Is(err, ErrTimezoneRequired) {
+					t.Fatalf("got %v, want %v", err, ErrTimezoneRequired)
+				}
+			})
+		}
+	}
+}
+
+func TestTimeframeDecodePreviewWithoutTimezone(t *testing.T) {
+	for lib, unmarshal := range timeframeUnmarshalers {
+		t.Run(lib, func(t *testing.T) {
+			var got Timeframe
+			if err := unmarshal([]byte(`{"Kind":"preview"}`), &got); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestTimeframeDecodeBadTimezone(t *testing.T) {
+	for lib, unmarshal := range timeframeUnmarshalers {
+		t.Run(lib, func(t *testing.T) {
+			var got Timeframe
+			err := unmarshal([]byte(`{"Kind":"range","Start":"NOW-1h","End":"NOW","Timezone":7}`), &got)
+			if err == nil || !strings.Contains(err.Error(), "Timezone") {
+				t.Fatalf("got %v, want a Timezone error", err)
+			}
+		})
+	}
+}
+
+func TestTimeframeRoundTrip(t *testing.T) {
+	denver := "America/Denver"
+
+	for _, tf := range []Timeframe{
+		{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW"},
+		{Kind: TimeframeKindRange, Start: "NOW-1h", End: "NOW", Timezone: NewNullable(denver)},
+		{Kind: TimeframeKindPreview},
+	} {
+		b, err := jsonv2.Marshal(tf)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var got Timeframe
+		if err := jsonv2.Unmarshal(b, &got); err != nil {
+			t.Fatalf("%s: %v", b, err)
+		}
+
+		if got != tf {
+			t.Fatalf("got %+v, want %+v", got, tf)
 		}
 	}
 }
