@@ -167,6 +167,7 @@ func (dcm *DynamicConfigManager) dial(endpoint string) (*rpc.Session, error) {
 		ID:        dcm.guid,
 		Logger:    dcm.lgr,
 		Handlers:  dcm.handlers,
+		TLSConfig: dcm.tlsConfig(),
 	})
 }
 

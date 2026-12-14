@@ -75,11 +75,7 @@ import (
 const (
 	// ProtocolVersion is the wire version.  A mismatch is refused at the hello rather
 	// than risking a subtly different handshake on either side.
-	//
-	// Version 2 authenticates the verdict and every frame after the handshake.  A version
-	// 1 peer is refused rather than accommodated: its frames carry no MAC, and accepting
-	// them is the relay this version exists to close.
-	ProtocolVersion int = 2
+	ProtocolVersion int = 1
 
 	// DefaultPath is the route the handler is expected to be mounted on.
 	DefaultPath string = `/api/dynamic/rpc` // TODO FIXME - figure out where this should actually live
@@ -98,17 +94,17 @@ const (
 	// proof and the client's proof would be the same value and either side could simply
 	// reflect what it was given.  The version is in the label so a proof made for one
 	// version is never accepted by another.
-	serverProofLabel string = `gravwell dynamic rpc server proof v2`
-	clientProofLabel string = `gravwell dynamic rpc client proof v2`
+	serverProofLabel string = `gravwell dynamic rpc server proof v1`
+	clientProofLabel string = `gravwell dynamic rpc client proof v1`
 
 	// resultProofLabel covers the verdict.  Without it an endpoint that relayed the
 	// handshake could assert "accepted" itself.
-	resultProofLabel string = `gravwell dynamic rpc result proof v2`
+	resultProofLabel string = `gravwell dynamic rpc result proof v1`
 
 	// one key per direction, so a frame captured going one way cannot be played back the
 	// other way
-	clientKeyLabel string = `gravwell dynamic rpc client to server key v2`
-	serverKeyLabel string = `gravwell dynamic rpc server to client key v2`
+	clientKeyLabel string = `gravwell dynamic rpc client to server key v1`
+	serverKeyLabel string = `gravwell dynamic rpc server to client key v1`
 
 	// frameHeaderLen is the sequence number and MAC in front of every frame's body.
 	frameHeaderLen int = 8 + sha256.Size
