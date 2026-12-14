@@ -9,7 +9,9 @@
 package types
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -55,6 +57,39 @@ func (tf Timeframe) MarshalJSON() ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unknown timeframe kind %q", tf.Kind)
 	}
+}
+
+// ErrTimezoneRequired is returned when a range has no Timezone member. Timezone is
+// required on a range, so a client sends null for no zone.
+var ErrTimezoneRequired = errors.New("Timezone: is required, send null for no zone")
+
+// UnmarshalJSONFrom rejects a range with no Timezone member, which a Nullable alone
+// cannot tell apart from a null one.
+func (tf *Timeframe) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var v struct {
+		Kind     TimeframeKind
+		Start    string
+		End      string
+		Timezone jsontext.Value
+	}
+	if err := json.UnmarshalDecode(dec, &v); err != nil {
+		return err
+	}
+
+	if v.Kind == TimeframeKindRange && v.Timezone == nil {
+		return ErrTimezoneRequired
+	}
+
+	var zone Nullable[string]
+	if v.Timezone != nil {
+		if err := json.Unmarshal(v.Timezone, &zone, dec.Options()); err != nil {
+			return fmt.Errorf("Timezone: %w", err)
+		}
+	}
+
+	*tf = Timeframe{Kind: v.Kind, Start: v.Start, End: v.End, Timezone: zone}
+
+	return nil
 }
 
 // Range returns tf as a RangeTimeframe, and false if tf is not a range.
