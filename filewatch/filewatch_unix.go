@@ -31,6 +31,8 @@ func (wm *WatchManager) dropPending(string)                      {}
 func (wm *WatchManager) pendingRenamed(string)                   {}
 func (wm *WatchManager) eventsMissed()                           {}
 func (wm *WatchManager) addDir(c WatchConfig) error              { return wm.Add(c) }
+func (wm *WatchManager) queueBusy() bool                         { return false }
+func (wm *WatchManager) unwatchDir(path string)                  { wm.watcher.Remove(path) }
 
 // removedFile stops following a removed file
 func (wm *WatchManager) removedFile(name string) (bool, error) { return wm.deleteWatchedFile(name) }

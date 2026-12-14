@@ -313,3 +313,79 @@ func TestAddDirWaitsForBusyQueue(t *testing.T) {
 	w.housekeeping()
 	steady(t, lh, 3)
 }
+
+// TestRemoveDirWithFullQueue unwatches a deleted subdirectory while the event queue is full and the watcher's reader
+// is blocked sending to it, as the routine does on its Remove event; a round trip through the reader would hang
+func TestRemoveDirWithFullQueue(t *testing.T) {
+	dir, w, lh := rescanWatcher(t, true)
+	sub := filepath.Join(dir, "2026-12-13")
+	if err := os.Mkdir(sub, 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Add(WatchConfig{ConfigName: bName, BaseDir: sub, FileFilter: `*.log`, Hnd: lh, Recursive: true}); err != nil {
+		t.Fatal(err)
+	}
+fill:
+	for {
+		select {
+		case w.watcher.Events <- fsnotify.Event{Name: filepath.Join(dir, "noise.tmp"), Op: fsnotify.Write}:
+		default:
+			break fill
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "churn.tmp"), []byte("x"), 0640); err != nil { //the reader blocks sending this
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := os.Remove(sub); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- w.Remove(sub) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		go func() { //unstick the reader so cleanup can close the watcher
+			for range w.watcher.Events {
+			}
+		}()
+		<-done
+		t.Fatal("unwatching a removed subdirectory hung while the event queue was full")
+	}
+}
+
+// TestScanRemovedWaitsForBusyQueue recreates a removed directory while the event queue is busy: scanRemoved must
+// leave it for a later tick rather than add a watch, then add it and its files once the queue drains
+func TestScanRemovedWaitsForBusyQueue(t *testing.T) {
+	dir, w, lh := rescanWatcher(t, false)
+	sub := filepath.Join(dir, "2026-12-13")
+	if err := os.Mkdir(sub, 0750); err != nil {
+		t.Fatal(err)
+	}
+	appendNamed(t, filepath.Join(sub, "x.log"), "x", 3)
+	w.mtx.Lock()
+	w.removed[sub] = []WatchConfig{{ConfigName: bName, BaseDir: sub, FileFilter: `*.log`, Hnd: lh}}
+	w.mtx.Unlock()
+	for len(w.watcher.Events) <= cap(w.watcher.Events)/2 {
+		w.watcher.Events <- fsnotify.Event{Name: filepath.Join(dir, "noise.tmp"), Op: fsnotify.Write}
+	}
+	if err := w.scanRemoved(); err != nil {
+		t.Fatal(err)
+	}
+	w.mtx.Lock()
+	_, kept := w.removed[sub]
+	w.mtx.Unlock()
+	if !kept {
+		t.Fatal("re-added a removed directory while the event queue was busy")
+	}
+	for len(w.watcher.Events) > 0 {
+		<-w.watcher.Events
+	}
+	if err := w.scanRemoved(); err != nil {
+		t.Fatal(err)
+	}
+	steady(t, lh, 3)
+}

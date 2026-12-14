@@ -245,7 +245,11 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 	return nil
 }
 
+// scanRemoved re-adds removed directories that were recreated; like addDir it waits while the event queue is busy
 func (wm *WatchManager) scanRemoved() error {
+	if wm.queueBusy() {
+		return nil
+	}
 	wm.mtx.Lock()
 	defer wm.mtx.Unlock()
 	for k := range wm.removed {
@@ -348,7 +352,7 @@ dedupLoop:
 	if err := wm.fman.RemoveDirectory(path); err != nil {
 		wm.logger.Warn("failed to close followers of removed directory", log.KV("path", path), log.KVErr(err))
 	}
-	wm.watcher.Remove(path)
+	wm.unwatchDir(path)
 }
 
 // parentReAddsNoLock reports whether c is a recursive subdirectory config that

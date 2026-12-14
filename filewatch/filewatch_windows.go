@@ -320,6 +320,11 @@ func (wm *WatchManager) addDir(c WatchConfig) error {
 	return wm.Add(c)
 }
 
+// unwatchDir does nothing: the routine unwatches a directory once it is gone, when fsnotify can't find its watch
+// anyway, and that round trip through the reader hangs while the event queue is full. The reader drops a deleted
+// directory's watch itself
+func (wm *WatchManager) unwatchDir(string) {}
+
 // addDirsLater adds the subdirectories addDir put off, once the event queue has drained
 func (wm *WatchManager) addDirsLater() {
 	for len(wm.dirsLater) > 0 && !wm.queueBusy() {
