@@ -55,7 +55,11 @@ type Config struct {
 	Page_Size     int
 	Sections      []string
 
-	Insecure_Skip_TLS_Verify bool
+	// Insecure_Skip_TLS_Verify was never honored: the client has always verified the
+	// host's certificate.  It is kept so a config file that names it still parses, but
+	// setting it is refused rather than silently ignored, and it is not offered to the
+	// dynamic configuration system at all.
+	Insecure_Skip_TLS_Verify bool `dynamic:"local"`
 }
 
 var _ hosted.Config = (*Config)(nil) // compile time interface check
@@ -118,6 +122,12 @@ func (c *Config) Verify() error {
 	}
 
 	c.PollingConfig.ApplyDefaults(defaultLookback, defaultRequestsPerMinute, defaultInterval)
+	if err := c.PollingConfig.ValidatePolling(); err != nil {
+		return err
+	}
+	if c.Insecure_Skip_TLS_Verify {
+		return errors.New("Insecure-Skip-TLS-Verify is not supported, the Jamf host's certificate is always verified")
+	}
 
 	if err := c.BaseConfig.Verify(); err != nil {
 		return err

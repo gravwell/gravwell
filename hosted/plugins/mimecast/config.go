@@ -62,6 +62,9 @@ func (c *Config) Verify() error {
 	}
 	c.PollingConfig.ApplyDefaults(defaultLookback, defaultRequestsPerMinute,
 		defaultInterval)
+	if err := c.PollingConfig.ValidatePolling(); err != nil {
+		return err
+	}
 	if c.Client_Id == "" {
 		return errors.New("Client-Id not specified")
 	}

@@ -14,9 +14,11 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/gravwell/gravwell/v4/client/types"
@@ -70,6 +72,19 @@ const (
 	// written: leaving the other field alone is still choosing its default.
 	optRequiredIf = `requiredif`
 
+	// optLocal keeps a member out of the dynamic configuration system entirely:
+	//
+	//	Query_Override []string `dynamic:"local"`
+	//
+	// It is for members that reach into the ingester's own host, a path to read or a
+	// command to run, which are a reasonable thing for an operator with a shell on the
+	// box to write into a config file and not something a configuration arriving over
+	// the network may set.  The member is not advertised in the kind's prototype, and
+	// because an ingester refuses any remote member its prototype does not declare (see
+	// NopManager.Validate), it cannot be set by the webserver either.  A config file on
+	// disk still sets it as usual.
+	optLocal = `local`
+
 	// iniRawUnsafe is the set of runes the gcfg raw string scanner treats specially:
 	// a backtick, a backslash and a double quote.  A value holding none of them is
 	// copied through a backtick string verbatim.
@@ -90,9 +105,25 @@ var (
 	ErrUnsupportedType  = errors.New("unsupported config field type")
 	ErrUnrepresentable  = errors.New("value cannot be represented in a config file")
 	ErrAmbiguousMember  = errors.New("ambiguous promoted config member")
+	ErrInvalidName      = errors.New("not a valid config name")
 
 	uuidType = reflect.TypeFor[uuid.UUID]()
+
+	// iniIdent is what gcfg accepts as a section or variable name: a letter or underscore
+	// followed by letters, digits, underscores and dashes.  A kind and every variable name
+	// are written into a config file unquoted, so anything else either fails to load or,
+	// with a newline or a bracket in it, writes a key or a section nobody asked for.
+	iniIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 )
+
+// validName refuses a kind or variable name that cannot be written into a config file as
+// it stands, see iniIdent.
+func validName(what, name string) error {
+	if !iniIdent.MatchString(name) {
+		return fmt.Errorf("%w: %s %q", ErrInvalidName, what, name)
+	}
+	return nil
+}
 
 type ValueType string
 
@@ -307,6 +338,8 @@ func (a *Assignment) AllowsClass(class string) bool {
 func (v Variable) Validate() error {
 	if v.Name == `` {
 		return errors.New("missing Name")
+	} else if err := validName(`variable`, v.Name); err != nil {
+		return err
 	} else if v.Type == `` {
 		return errors.New("Missing Type")
 	} else if err := v.Type.Valid(); err != nil {
@@ -435,11 +468,31 @@ func (v Variable) requireType(vt ValueType) error {
 // holding none of those three cannot be altered by it no matter how that escaping logic
 // changes.  Anything else takes the double quoted path, which is total over the values we
 // support, so this is an optimization and never a correctness requirement.
+//
+// The raw path is held to what the loader will read back, not just to what the scanner
+// leaves alone.  gcfg refuses a NUL and invalid UTF-8 anywhere in a file, so a value that
+// carries either renders here and then fails on every ingester it reaches, which is a
+// render check that passes something the fleet rejects.  Those values, and any control
+// character a config cannot carry, take the quoted path, which refuses them.
 func iniValueString(s string) (string, error) {
-	if !strings.ContainsAny(s, iniRawUnsafe) {
+	if !utf8.ValidString(s) {
+		return ``, fmt.Errorf("%w: invalid UTF-8", ErrUnrepresentable)
+	}
+	if !strings.ContainsAny(s, iniRawUnsafe) && !hasRawUnsafeControl(s) {
 		return "`" + s + "`", nil
 	}
 	return iniQuote(s)
+}
+
+// hasRawUnsafeControl reports whether s holds a control character other than the tab,
+// newline and carriage return a raw string carries through intact.
+func hasRawUnsafeControl(s string) bool {
+	for _, r := range s {
+		if (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // iniQuote renders s as a gcfg double quoted string.  This is the general path and can
@@ -646,6 +699,7 @@ func (vt ValueType) Complex() bool {
 // A member tagged dynamic:"secret" is described as a secret rather than a string, and a
 // member tagged either dynamic:"secret" or json:"-" has its value withheld: the variable
 // is described so a GUI can ask for it, but the current value is never populated.
+// A member tagged dynamic:"local" is not described at all, see optLocal.
 // A member tagged dynamic:"required" is marked Required so a form can insist on it.  The
 // options combine, dynamic:"secret,required" is a credential that has to be supplied.  Zero valued members are described without a value, so handing this a zero
 // struct yields an empty prototype and handing it a populated struct yields a populated config.
@@ -741,7 +795,7 @@ func mapStructMembers(rv reflect.Value, depth int) (vars []mappedVar, err error)
 			}
 			continue
 		}
-		if !f.IsExported() {
+		if !f.IsExported() || hasDynamicOption(f, optLocal) {
 			continue
 		}
 		var nv Variable
@@ -1020,6 +1074,8 @@ func (c RunnerDefinition) INI() (r string, err error) {
 		return
 	} else if c.Name == `` {
 		err = errors.New("empty name")
+		return
+	} else if err = validName(`kind`, c.Kind); err != nil {
 		return
 	}
 	// every variable has to be well formed before any of it is written.  A definition

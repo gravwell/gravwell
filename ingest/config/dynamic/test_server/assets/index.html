@@ -42,7 +42,7 @@
 <p class="empty">No ingester has registered a kind yet.</p>
 {{- else -}}
 {{- range . }}
-<button class="row" hx-get="/ui/new?kind={{.Kind}}" hx-target="#detail">
+<button class="row" hx-get="/ui/new?kind={{.Kind | urlquery}}" hx-target="#detail">
 	<span class="nm">
 		{{- if .HasIcon }}{{.Icon}}{{ end -}}
 		{{.Kind}}
@@ -331,7 +331,7 @@
 
 {{define "listcontrol"}}
 {{- if .Required }}<span class="hint">At least one entry is required.</span>{{ end }}
-<div class="list" id="list-{{.Name}}">
+<div class="list" id="list-{{domid .Name}}">
 	{{- range .Values }}
 	<div class="listrow">
 		<input type="text" name="var.{{$.Name}}" value="{{.}}">
@@ -340,7 +340,7 @@
 	{{- end }}
 </div>
 <button type="button" class="mini add" title="Add another entry"
-	hx-get="/ui/listrow?name={{.Name}}" hx-target="#list-{{.Name}}" hx-swap="beforeend">&plus; add</button>
+	hx-get="/ui/listrow?name={{.Name | urlquery}}" hx-target="#list-{{domid .Name}}" hx-swap="beforeend">&plus; add</button>
 {{end}}
 
 {{define "listrow"}}

@@ -11,6 +11,7 @@ package wiz
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -53,7 +54,7 @@ type Config struct {
 	Max_Pages_Per_Type int      // pages drained per event type per poll cycle
 	Tag_Name           string   `dynamic:"required"` // required; all events land here unless overridden
 	Tag_Override       []string // optional per-source routing, "source:tag"
-	Query_Override     []string // optional per-source query file, "source:/path/to/query.graphql"
+	Query_Override     []string `dynamic:"local"` // optional per-source query file, "source:/path/to/query.graphql"; a local file path, so never settable remotely
 
 	tags    map[string]string // parsed Tag_Override
 	queries map[string]string // parsed Query_Override, source -> query document
@@ -111,6 +112,9 @@ func (c *Config) Verify() error {
 	}
 
 	c.PollingConfig.ApplyDefaults(defaultLookback, defaultRequestsPerMinute, defaultInterval)
+	if err := c.PollingConfig.ValidatePolling(); err != nil {
+		return err
+	}
 	if c.Page_Size <= 0 {
 		c.Page_Size = defaultPageSize
 	}
@@ -188,6 +192,39 @@ func (c *Config) parseTagOverrides() error {
 	return nil
 }
 
+// maxQueryFileSize is far above any GraphQL document a source needs.
+const maxQueryFileSize = 256 * 1024
+
+// readQueryFile reads a Query-Override file.  Only a regular file of a sane size is read:
+// a device such as /dev/zero never reaches EOF and a FIFO blocks the open until something
+// writes to it, and either would take the runner down from inside Verify.
+func readQueryFile(pth string) ([]byte, error) {
+	check := func(fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		} else if !fi.Mode().IsRegular() {
+			return fmt.Errorf("%q is not a regular file", pth)
+		} else if fi.Size() > maxQueryFileSize {
+			return fmt.Errorf("%q is larger than %d bytes", pth, maxQueryFileSize)
+		}
+		return nil
+	}
+	// check before opening, opening a FIFO blocks
+	if err := check(os.Stat(pth)); err != nil {
+		return nil, err
+	}
+	fin, err := os.Open(pth)
+	if err != nil {
+		return nil, err
+	}
+	defer fin.Close()
+	// and again on the open file, so the checks hold for the file that is read
+	if err = check(fin.Stat()); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(fin, maxQueryFileSize))
+}
+
 // parseQueryOverrides loads "source:/path/to/query.graphql" entries, reading the
 // replacement query document for the named source from disk.
 func (c *Config) parseQueryOverrides() error {
@@ -200,7 +237,7 @@ func (c *Config) parseQueryOverrides() error {
 		if !knownSources[source] {
 			return fmt.Errorf("Query-Override references unknown source %q", source)
 		}
-		b, err := os.ReadFile(path)
+		b, err := readQueryFile(path)
 		if err != nil {
 			return fmt.Errorf("failed to read Query-Override file for %q: %w", source, err)
 		}

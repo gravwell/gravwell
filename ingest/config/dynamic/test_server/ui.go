@@ -44,12 +44,29 @@ type UI struct {
 	tpl   *template.Template
 }
 
+// domID turns a name an ingester registered into something usable as an element id and
+// in a CSS selector.  html/template escapes attribute values for HTML only, and an htmx
+// target is a selector, so a variable name holding a # or a space would otherwise point a
+// control at a different element.  Anything outside letters, digits, dash and underscore
+// is written as its code point, which keeps distinct names distinct.
+func domID(name string) string {
+	var sb strings.Builder
+	for _, r := range name {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+			sb.WriteRune(r)
+		} else {
+			fmt.Fprintf(&sb, "_%x_", r)
+		}
+	}
+	return sb.String()
+}
+
 func NewUI(api *server.API, store *Store, lgr *log.Logger) (u *UI, err error) {
 	if lgr == nil {
 		lgr = log.NewDiscardLogger()
 	}
 	var tpl *template.Template
-	if tpl, err = template.ParseFS(assets, `assets/index.html`); err != nil {
+	if tpl, err = template.New(`index.html`).Funcs(template.FuncMap{`domid`: domID}).ParseFS(assets, `assets/index.html`); err != nil {
 		return nil, fmt.Errorf("failed to parse templates %w", err)
 	}
 	return &UI{api: api, store: store, lgr: lgr, tpl: tpl}, nil

@@ -40,6 +40,15 @@ const (
 	// That is what makes a runner that has come good actually clear: it reports with no
 	// error rather than having to send a retraction nobody would remember to send.
 	MethodReportStatus = `reportStatus`
+
+	// MethodRefresh is called by a webserver down to an ingester to have it poll now
+	// rather than at its next interval.  A push can only add or change a configuration,
+	// so this is how one that has moved away from an ingester, a singleton re-pinned to
+	// another box for instance, leaves it promptly rather than running in two places
+	// until the old owner's next poll.  It carries nothing and the answer means nothing;
+	// an ingester that does not implement it simply drops the configuration on its next
+	// poll instead.
+	MethodRefresh = `refresh`
 )
 
 // RunnerStatus is one ingester's verdict on one configuration.
@@ -106,6 +115,16 @@ type RunnerQuery struct {
 	// It is a field on the query rather than an argument to Matches so that one rule
 	// covers the poll and the push, which is the only way those two can agree.
 	Groups []string `json:",omitempty"`
+
+	// SingletonKinds names the kinds this ingester knows to be singletons, so a runner of
+	// one is held to the singleton rule in Matches even when it was saved before its kind
+	// became one and still carries Singleton false.
+	//
+	// Unlike Groups this may be read off the wire.  It can only ever make Matches answer
+	// no, and only for the ingester that sent it, so an ingester that claims more
+	// singletons than it has is just refusing configurations meant for it.  A server adds
+	// to it from the registrations it holds rather than replacing it.
+	SingletonKinds []string `json:",omitempty"`
 }
 
 // Matches reports whether a runner should be handed to the ingester that sent this query.
@@ -122,11 +141,16 @@ type RunnerQuery struct {
 // unassigned singleton to every ingester that registered the kind, which for a plugin
 // pulling from an API with a cursor means ingesting every event once per ingester.  Who
 // it gets pinned to is the server's decision; this rule only refuses to guess.
+//
+// Whether a runner is a singleton is the union of what it was saved as and what the query
+// knows of its kind, see SingletonKinds.  The reading that delivers to fewer ingesters
+// wins.
 func (q RunnerQuery) Matches(rd RunnerDefinition) bool {
 	if !q.supports(rd.Kind) {
 		return false
 	}
-	if rd.Singleton && (rd.Assigned == nil || len(rd.Assigned.UUIDs) != 1) {
+	singleton := rd.Singleton || slices.Contains(q.SingletonKinds, rd.Kind)
+	if singleton && (rd.Assigned == nil || len(rd.Assigned.UUIDs) != 1) {
 		return false
 	}
 	if rd.Assigned.Empty() {
