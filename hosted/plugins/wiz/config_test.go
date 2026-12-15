@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"uuid"
 
 	"github.com/gravwell/gravwell/v4/hosted/configtest"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
 )
 
 func baseConfig() *Config {
@@ -147,6 +149,45 @@ func TestConfigQueryOverride(t *testing.T) {
 			t.Fatal("expected error for missing file")
 		}
 	})
+
+	// a device never reaches EOF, so reading one takes the runner down with it; a
+	// directory and an oversized file are refused for the same reason
+	big := filepath.Join(dir, "big.graphql")
+	if err := os.WriteFile(big, make([]byte, maxQueryFileSize+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, pth := range map[string]string{"device": "/dev/zero", "directory": dir, "oversized": big} {
+		t.Run(name, func(t *testing.T) {
+			c := baseConfig()
+			c.Query_Override = []string{"Audit:" + pth}
+			if err := c.Verify(); err == nil {
+				t.Fatalf("a %s was read as a query", name)
+			}
+		})
+	}
+}
+
+// TestQueryOverrideIsLocalOnly checks Query-Override is never offered to, or accepted
+// from, a webserver: it is a path on the ingester's host.
+func TestQueryOverrideIsLocalOnly(t *testing.T) {
+	var n dynamic.NopManager
+	if err := n.RegisterKind(`Wiz`, true, Config{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range n.Kinds()[0].Variables {
+		if v.Name == `Query-Override` {
+			t.Fatal("Query-Override is advertised to the webserver")
+		}
+	}
+	rd, err := dynamic.MapRunnerDefinition(`Wiz`, `prod`, *baseConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd.UUID = uuid.New()
+	rd.Variables = append(rd.Variables, dynamic.Variable{Name: `Query-Override`, Type: `[]string`, Value: []string{"Issues:/etc/passwd"}})
+	if err = n.Validate(rd); err == nil {
+		t.Fatal("a remote definition setting Query-Override was accepted")
+	}
 }
 
 func equalConfig() Config {
