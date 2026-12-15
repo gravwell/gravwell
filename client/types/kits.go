@@ -44,9 +44,8 @@ type KitConfigMacro struct {
 	InstalledByID string // if the macro already exists, the ID of the kit that installed it
 }
 
-// KitConfig represents rules, labels, and other configuration options used
-// during kit installation.
-type KitConfig struct {
+// KitInstallConfig represents rules, labels, and other installation-time configuration options.
+type KitInstallConfig struct {
 	OverwriteExisting     bool `json:",omitempty"`
 	AllowUnsigned         bool `json:",omitempty"`
 	InstallationReaders   ACL
@@ -57,11 +56,19 @@ type KitConfig struct {
 	AutomationDeployRules map[string]AutomationDeployConfig // overrides for defaults
 }
 
+// KitModifyConfig is the set of options that can be changed on an installed kit.
+type KitModifyConfig struct {
+	Readers   Optional[ACL]      `json:",omitzero"` // replace the readers of each asset
+	Writers   Optional[ACL]      `json:",omitzero"` // replace the writers of each asset
+	Labels    Optional[[]string] `json:",omitzero"` // labels applied to each *item*
+	KitLabels Optional[[]string] `json:",omitzero"` // labels applied to the *kit* itself
+}
+
 // KitInstallRequest asks the webserver to install a staged kit.
 // The webserver queues the install and returns an install ID for polling its status.
 type KitInstallRequest struct {
-	ID     string    // ID of the staged kit (KitState.ID), not its KitID
-	Config KitConfig // install-time options
+	ID     string           // ID of the staged kit (KitState.ID), not its KitID
+	Config KitInstallConfig // install-time options
 }
 
 // KitItem implements the generic container for each item in a kit (dashboard, query, etc)
