@@ -24,13 +24,13 @@ func TestDashboardSearchLaunchRequestValidate(t *testing.T) {
 	}{
 		{"empty", DashboardSearchLaunchRequest{}, ""},
 		{"all set", DashboardSearchLaunchRequest{
-			Timeframe:        &good,
+			Timeframe:        NewOptional(good),
 			SearchTimeframes: map[string]Timeframe{"a": good, "b": {Kind: TimeframeKindPreview}},
 			Variables:        map[string]string{"%%IP%%": "10.0.0.1", "HOST": ""},
 		}, ""},
 		{"empty variable name", DashboardSearchLaunchRequest{Variables: map[string]string{"": "x"}}, "empty name"},
 		// the server checks the timeframes
-		{"bad timeframe", DashboardSearchLaunchRequest{Timeframe: &bad, SearchTimeframes: map[string]Timeframe{"a": bad}}, ""},
+		{"bad timeframe", DashboardSearchLaunchRequest{Timeframe: NewOptional(bad), SearchTimeframes: map[string]Timeframe{"a": bad}}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
