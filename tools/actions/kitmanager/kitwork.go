@@ -471,7 +471,7 @@ func pushKit(cli *client.Client, force bool) (err error) {
 		return
 	}
 
-	cfg := types.KitConfig{
+	cfg := types.KitInstallConfig{
 		OverwriteExisting: true,
 		InstallationReaders: types.ACL{
 			Global: kitGlobal,
@@ -485,7 +485,7 @@ func pushKit(cli *client.Client, force bool) (err error) {
 		},
 	}
 
-	// install the kit using the specified KitConfig values
+	// install the kit using the specified KitInstallConfig values
 	if _, err = cli.InstallKit(state.ID, cfg); err != nil {
 		err = fmt.Errorf("failed to install kit on server: %w", err)
 		return

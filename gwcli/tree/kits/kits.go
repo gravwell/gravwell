@@ -181,7 +181,7 @@ func install() action.Pair {
 			results = make([]scaffold.Result, len(IDs))
 			for i, ID := range IDs {
 				_, err := connection.Client.InstallKit(ID,
-					types.KitConfig{
+					types.KitInstallConfig{
 						OverwriteExisting: overwriteExisting,
 						AllowUnsigned:     allowUnsigned,
 						Labels:            itemLabels,
