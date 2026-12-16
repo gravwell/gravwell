@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
@@ -52,12 +53,7 @@ func snapshotWatch(wm *WatchManager) (s watchSnapshot) {
 }
 
 func (s watchSnapshot) hasFilter(loc string) bool {
-	for _, l := range s.filterLocs {
-		if l == loc {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(s.filterLocs, loc)
 }
 
 // checkFilterIds fails if a follower's filter index doesn't point at its directory's filter.
@@ -96,7 +92,7 @@ func waitLines(t *testing.T, lh *lineCountLH, lines ...string) {
 func removeAllRetry(t *testing.T, p string) {
 	t.Helper()
 	var err error
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		if err = os.RemoveAll(p); err == nil {
 			return
 		}
