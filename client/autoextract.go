@@ -99,7 +99,7 @@ func (c *Client) UploadExtraction(b []byte) (wrs []types.WarnResp, err error) {
 	if err = wtr.Close(); err != nil {
 		return
 	}
-	resp, err = c.methodRequestURL(http.MethodPost, autoExtractorsUploadUrl(), wtr.FormDataContentType(), bb)
+	resp, err = c.methodRequestURL(http.MethodPost, autoExtractorsImportUrl(), wtr.FormDataContentType(), bb)
 	if err != nil {
 		return
 	}
