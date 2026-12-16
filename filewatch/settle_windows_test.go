@@ -343,3 +343,81 @@ func keepsDeletedNames(t *testing.T) bool {
 	os.Remove(p)
 	return false
 }
+
+// TestFollowerCloseAfterWatchOverflow floods a followed file's directory until the follower's own watcher overflows.
+// fsnotify's Windows backend loses Close's request if an error is waiting to be sent, so a follower that stops
+// draining its watcher would hang Close, and with it shutdown
+func TestFollowerCloseAfterWatchOverflow(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "f.log")
+	appendNamed(t, p, "a", 10)
+	lh := newSafeTrackingLH()
+	st := new(int64)
+	fl, err := NewFollower(FollowerConfig{BaseName: bName, FilePath: p, State: st, Handler: lh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = fl.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitWithin(t, 5*time.Second, "first lines", func() bool { return lh.count() == 10 })
+	for i := 0; i < 40000; i++ {
+		x := filepath.Join(dir, fmt.Sprintf("churn-%d.tmp", i%500))
+		if err := os.WriteFile(x, nil, 0640); err == nil {
+			os.Remove(x)
+		}
+	}
+	appendNamed(t, p, "b", 10)
+	waitWithin(t, 3*tickInterval, "lines after the flood", func() bool { return lh.count() == 20 })
+	done := make(chan struct{})
+	go func() {
+		fl.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("follower Close hung")
+	}
+}
+
+// TestFollowerSurvivesWatchOverflowWhileBlocked blocks a follower on a slow handler while its directory churns, so
+// its watcher overflows. The follower must keep reading afterwards, and Close must return
+func TestFollowerSurvivesWatchOverflowWhileBlocked(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "f.log")
+	lh := &gateLH{traceLH: newTraceLH(), slow: "f.log", gate: make(chan struct{})}
+	appendNamed(t, p, "a", 10)
+	fl, err := NewFollower(FollowerConfig{BaseName: bName, FilePath: p, State: new(int64), Handler: lh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = fl.Start(); err != nil {
+		close(lh.gate)
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) //blocked on the first line
+	for round := 0; round < 3; round++ {
+		for i := 0; i < 20000; i++ {
+			x := filepath.Join(dir, fmt.Sprintf("churn-%d.tmp", i%500))
+			if err := os.WriteFile(x, nil, 0640); err == nil {
+				os.Remove(x)
+			}
+		}
+		if round == 0 {
+			close(lh.gate)
+		}
+	}
+	appendNamed(t, p, "b", 10)
+	waitWithin(t, 3*tickInterval, "lines after the overflow", func() bool { return lh.missing("b", 10) == 0 })
+	done := make(chan struct{})
+	go func() {
+		fl.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("follower Close hung")
+	}
+}

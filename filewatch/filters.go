@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -274,10 +275,8 @@ func (f *FilterManager) AddFilter(bname, loc string, mtchs []string, lh handler,
 		mtchs:                mtchs,
 		lh:                   lh,
 	}
-	for i := range f.filters {
-		if fltr.Equal(f.filters[i]) {
-			return nil
-		}
+	if slices.ContainsFunc(f.filters, fltr.Equal) {
+		return nil
 	}
 	f.filters = append(f.filters, fltr)
 	return nil
@@ -474,6 +473,7 @@ func (f *FilterManager) RenameFollower(fpath string) error {
 				flw.setFileName(nid)
 				f.states[nid] = st
 				f.followers[nid] = flw
+				f.drainRenamedClosed(p) //a closed file this rename replaced
 				if replaced != nil && replaced != flw {
 					if err := replaced.Close(); err != nil {
 						return err
@@ -598,6 +598,9 @@ func (f *FilterManager) launchFollowers(fpath string, deleteState bool) (ok bool
 		return false, err
 	}
 	resume := f.closedFor(fpath, id)
+	if deleteState && f.startedHere(id, fpath) {
+		deleteState = false //a late Create for a file we already started here
+	}
 
 	//check if this is just a renaming
 	isRename, err := f.checkRename(fpath, id)
@@ -664,6 +667,7 @@ FILTER_LOOP:
 		if cf != nil {
 			f.resumeClosed(cf, fpath)
 		}
+		f.noteStarted(id, fpath)
 		ok = true
 	}
 	return ok, errors.Join(errs...)
@@ -723,6 +727,7 @@ func (f *FilterManager) checkRename(fpath string, id FileId) (isRename bool, err
 					v.setFileName(k)
 					f.states[k] = v.state
 					f.followers[k] = v
+					f.drainRenamedClosed(fpath) //a closed file this rename replaced
 					isRename = true
 					if replaced != nil && replaced != v {
 						if err = replaced.Close(); err != nil {
@@ -850,8 +855,8 @@ func (f *FilterManager) LoadFileList(lst []watchedFile) error {
 	defer f.mtx.Unlock()
 	var failed, tried int
 	var started []*follower // newest first
-	for i := len(lst) - 1; i >= 0; i-- {
-		wf := lst[i]
+	for _, wf := range slices.Backward(lst) {
+
 		n := f.matchCount(wf.pth)
 		if n == 0 {
 			continue
