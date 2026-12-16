@@ -194,6 +194,8 @@ func (dcm *DynamicConfigManager) session(sess *rpc.Session) (err error) {
 			if err = dcm.sendRegistrations(sess); err != nil {
 				return fmt.Errorf("failed to register kinds %w", err)
 			}
+		case <-dcm.poll:
+			// the webserver asked us to poll now, see MethodRefresh
 		case <-tckr.C:
 		}
 	}
@@ -219,9 +221,10 @@ func (dcm *DynamicConfigManager) sendRegistrations(sess *rpc.Session) (err error
 // refresh asks the server what we should be running and applies the answer.
 func (dcm *DynamicConfigManager) refresh(sess *rpc.Session) (err error) {
 	q := RunnerQuery{
-		ID:    dcm.guid,
-		Class: dcm.Class,
-		Kinds: dcm.KindNames(),
+		ID:             dcm.guid,
+		Class:          dcm.Class,
+		Kinds:          dcm.KindNames(),
+		SingletonKinds: dcm.singletonKinds(),
 	}
 	if len(q.Kinds) == 0 {
 		// nothing has been registered yet, asking would only ever return nothing and a
@@ -307,7 +310,11 @@ func (dcm *DynamicConfigManager) Sync(remote []RunnerDefinition) error {
 func (dcm *DynamicConfigManager) sync(remote []RunnerDefinition, sweep bool) error {
 	dcm.mtx.Lock()
 	defer dcm.mtx.Unlock()
+	return dcm.syncLocked(remote, sweep)
+}
 
+// syncLocked is sync with the lock already held.
+func (dcm *DynamicConfigManager) syncLocked(remote []RunnerDefinition, sweep bool) error {
 	// render and check everything the server sent before touching the directory
 	type incoming struct {
 		rd  RunnerDefinition
@@ -333,6 +340,9 @@ func (dcm *DynamicConfigManager) sync(remote []RunnerDefinition, sweep bool) err
 			// the definition renders, now find out whether the plugin will have it
 			rerr = dcm.validateLocked(rd)
 		}
+		if rerr == nil {
+			rerr = dcm.pinnedHereLocked(rd)
+		}
 		if rerr != nil {
 			dcm.lgr.Error("dynamic config rejected a runner",
 				log.KV("kind", rd.Kind), log.KV("name", rd.Name),
@@ -343,6 +353,26 @@ func (dcm *DynamicConfigManager) sync(remote []RunnerDefinition, sweep bool) err
 		wanted[rd.UUID] = incoming{rd: rd, ini: blob}
 	}
 
+	// a configuration is loaded by kind and name, so two with the same kind and name
+	// cannot both run: the second would overwrite the first in the loader's map while
+	// both were reported healthy.  One is kept and the rest refused.  The lowest UUID is
+	// kept rather than whichever came first, so the choice does not flip with the order
+	// the server happens to list them in.
+	keep := make(map[[2]string]uuid.UUID, len(wanted))
+	for id, w := range wanted {
+		k := [2]string{w.rd.Kind, w.rd.Name}
+		if cur, ok := keep[k]; !ok || bytes.Compare(id[:], cur[:]) < 0 {
+			keep[k] = id
+		}
+	}
+	for id, w := range wanted {
+		if winner := keep[[2]string{w.rd.Kind, w.rd.Name}]; winner != id {
+			rejected[id] = runnerStatus(w.rd, fmt.Errorf("%w %q %q: configuration %v already has that name",
+				ErrRunnerRegistered, w.rd.Kind, w.rd.Name, winner))
+			delete(wanted, id)
+		}
+	}
+
 	var added, updated, removed int
 	kept := make([]configuredRunner, 0, len(dcm.Configured))
 
@@ -351,15 +381,14 @@ func (dcm *DynamicConfigManager) sync(remote []RunnerDefinition, sweep bool) err
 			kept = append(kept, cur) // ours, not the server's to take away
 			continue
 		}
-		if _, bad := rejected[cur.UUID]; bad {
-			// the server still has this runner, it just sent a version we cannot run.
-			// Hold on to the copy that works, the objection goes back up as a status.
-			kept = append(kept, cur)
-			continue
-		}
+		_, bad := rejected[cur.UUID]
 		want, still := wanted[cur.UUID]
-		if !still {
-			// deleted upstream
+		if bad || !still {
+			// deleted upstream, or replaced by a version we cannot run.  The second is
+			// not a reason to keep running the old one: an edit is how a credential is
+			// rotated, a host moved off, or a singleton taken away, and an edit that
+			// does not take must not leave the configuration it was meant to replace
+			// running indefinitely.  The objection goes back up as a status.
 			if cur.backingFile != `` {
 				if rerr := os.Remove(cur.backingFile); rerr != nil && !os.IsNotExist(rerr) {
 					dcm.lgr.Error("dynamic config failed to remove a config",
@@ -508,9 +537,9 @@ func isRemoteConfig(pth string) bool {
 //
 // Only files carrying the marker are candidates, so a configuration the ingester
 // registered for itself is never touched no matter what the server says.  A file the
-// reconcile did account for is kept whether or not it was rewritten, including one held
-// back because the server sent a version that would not run: that file is the last thing
-// that worked, and deleting it is exactly what this ingester takes pains not to do.
+// reconcile did account for is kept whether or not it was rewritten.  One whose
+// definition the server still has but which we rejected is not kept: see sync, a version
+// we cannot run replaces the old one rather than leaving it running.
 //
 // The caller holds the lock.
 func (dcm *DynamicConfigManager) sweepOrphans(kept []configuredRunner, rejected map[uuid.UUID]RunnerStatus) (removed int) {
@@ -529,13 +558,6 @@ func (dcm *DynamicConfigManager) sweepOrphans(kept []configuredRunner, rejected 
 	for _, pth := range files {
 		if accounted[pth] || !isRemoteConfig(pth) {
 			continue
-		}
-		// a file whose definition the server still has but which we rejected is not
-		// stale, it is the copy being held on to
-		if id, _, ok := parseRunnerFile(pth); ok {
-			if _, bad := rejected[id]; bad {
-				continue
-			}
 		}
 		if rerr := os.Remove(pth); rerr != nil && !os.IsNotExist(rerr) {
 			dcm.lgr.Error("dynamic config failed to remove a stale configuration",
@@ -562,9 +584,9 @@ func runnerStatus(rd RunnerDefinition, err error) RunnerStatus {
 // Everything the server has a stake in appears exactly once: a runner we rejected carries
 // its reason, a runner we are carrying reports clean, and a runner this ingester
 // registered for itself appears not at all, because the server never handed it to us and
-// has no business forming an opinion about it.  A rejected runner may also still be in
-// kept, holding the last configuration that worked, so rejections are laid down first and
-// win.
+// has no business forming an opinion about it.  A rejected runner can still be in kept
+// when the file for an otherwise good version could not be written, so rejections are
+// laid down first and win.
 //
 // The result is ordered by UUID so that two consecutive reports of the same state are
 // byte for byte the same report.
@@ -690,8 +712,11 @@ func (dcm *DynamicConfigManager) applyConfig(ctx context.Context, params json.Ra
 		return nil, errors.New("configuration has no UUID")
 	}
 	// fold it into the set we already hold so that a push cannot delete anything, only
-	// add or change
-	current := dcm.remoteRunners()
+	// add or change.  The set is read and the sync run under one hold of the lock: with
+	// the lock dropped in between, a poll that removed a configuration in the gap would
+	// have it put straight back from the stale copy.
+	dcm.mtx.Lock()
+	current := dcm.remoteRunnersLocked()
 	replaced := false
 	for i := range current {
 		if current[i].UUID == rd.UUID {
@@ -705,7 +730,9 @@ func (dcm *DynamicConfigManager) applyConfig(ctx context.Context, params json.Ra
 	}
 	// no orphan sweep here, see sync: this set is only what we have seen so far, not
 	// the server's complete set
-	if err := dcm.sync(current, false); err != nil {
+	err := dcm.syncLocked(current, false)
+	dcm.mtx.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	if sess, ok := rpc.SessionFrom(ctx); ok {
@@ -719,10 +746,9 @@ func (dcm *DynamicConfigManager) applyConfig(ctx context.Context, params json.Ra
 	return map[string]any{`ok`: true}, nil
 }
 
-// remoteRunners copies the definitions we currently hold from the server.
-func (dcm *DynamicConfigManager) remoteRunners() (r []RunnerDefinition) {
-	dcm.mtx.Lock()
-	defer dcm.mtx.Unlock()
+// remoteRunnersLocked copies the definitions we currently hold from the server.  The
+// caller holds the lock.
+func (dcm *DynamicConfigManager) remoteRunnersLocked() (r []RunnerDefinition) {
 	for _, cur := range dcm.Configured {
 		if cur.remote {
 			r = append(r, cur.RunnerDefinition)
