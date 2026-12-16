@@ -36,14 +36,18 @@ func GetClient(t *testing.T) *client.Client {
 	return c
 }
 
-// RunSearch will run a query over a time.Duration and return the entries and log them as an artifact.
-// It will wait for the search to complete to simplify querying in a test.
+// search runs a query over the last time.Duration and waits for it to complete.
 func search(c *client.Client, query string, d time.Duration) (ents []types.StringTagEntry, s client.Search, err error) {
+	return searchRange(c, query, time.Now().Add(-d), time.Now())
+}
+
+// searchRange runs a query over an explicit time range, so that entries in the future can be found too.
+func searchRange(c *client.Client, query string, start, end time.Time) (ents []types.StringTagEntry, s client.Search, err error) {
 	if err = c.ParseSearch(query); err != nil {
 		err = fmt.Errorf("failed to parse search query: %v", err)
 		return
 	}
-	if s, err = c.StartSearch(query, time.Now().Add(-d), time.Now(), false); err != nil {
+	if s, err = c.StartSearch(query, start, end, false); err != nil {
 		err = fmt.Errorf("failed to start search: %v", err)
 		return
 	} else if err = c.WaitForSearch(s); err != nil {
@@ -89,10 +93,22 @@ func RunSearch(t *testing.T, c *client.Client, query string, d time.Duration) []
 
 func WaitForEntries(t *testing.T, c *client.Client, query string, d time.Duration, entries int, timeout time.Duration) []types.StringTagEntry {
 	t.Helper()
+	return waitForEntries(t, c, query, func() (time.Time, time.Time) { return time.Now().Add(-d), time.Now() }, entries, timeout)
+}
+
+// WaitForEntriesBetween is WaitForEntries over a fixed time range, use it for entries that may be in the future.
+func WaitForEntriesBetween(t *testing.T, c *client.Client, query string, start, end time.Time, entries int, timeout time.Duration) []types.StringTagEntry {
+	t.Helper()
+	return waitForEntries(t, c, query, func() (time.Time, time.Time) { return start, end }, entries, timeout)
+}
+
+func waitForEntries(t *testing.T, c *client.Client, query string, span func() (time.Time, time.Time), entries int, timeout time.Duration) []types.StringTagEntry {
+	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var lasterr error
 	for time.Now().Before(deadline) {
-		results, s, err := search(c, query, d)
+		start, end := span()
+		results, s, err := searchRange(c, query, start, end)
 		if err != nil {
 			lasterr = err
 		} else {
@@ -106,6 +122,7 @@ func WaitForEntries(t *testing.T, c *client.Client, query string, d time.Duratio
 		}
 		time.Sleep(time.Second)
 	}
-	t.Fatalf("timed out after %s waiting for %v entries for search %q, error: %v", timeout.String(), entries, query, lasterr)
+	// save the instance logs too, a timeout is often the indexer refusing the entries
+	Fatalf(t, "timed out after %s waiting for %v entries for search %q, error: %v", timeout.String(), entries, query, lasterr)
 	return nil
 }

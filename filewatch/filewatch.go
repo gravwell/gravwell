@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -60,6 +61,7 @@ type WatchManager struct {
 	logger     ingest.IngestLogger
 	ctx        context.Context
 	cancel     context.CancelFunc
+	wmPlatform //New-File-Delay and Close-Inactive, windows only
 }
 
 type WatchConfig struct {
@@ -137,7 +139,10 @@ func (wm *WatchManager) Close() error {
 	wm.mtx.Lock()
 	defer wm.cancel() //cancel the context dead last
 	if wm.watcher != nil {
-		if err := wm.watcher.Close(); err != nil {
+		if err := closeWatcher(wm.watcher); err != nil {
+			if wm.fman != nil {
+				wm.fman.FlushStates() //the routine may never exit, keep the offsets we read to
+			}
 			wm.mtx.Unlock()
 			return err
 		}
@@ -204,13 +209,7 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 	if existing, ok := wm.watched[c.BaseDir]; !ok {
 		doAdd = true
 	} else {
-		doAdd = true
-		for _, e := range existing {
-			if e == c {
-				doAdd = false
-				break
-			}
-		}
+		doAdd = !slices.Contains(existing, c)
 	}
 
 	if doAdd {
@@ -225,11 +224,7 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 	}
 	// Now add the subdirectories
 	if c.Recursive {
-		f, err := os.Open(c.BaseDir)
-		if err != nil {
-			return err
-		}
-		files, err := f.Readdir(0)
+		files, err := os.ReadDir(c.BaseDir)
 		if err != nil {
 			return err
 		}
@@ -238,7 +233,7 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 				newConfig := c
 				newConfig.BaseDir = filepath.Join(c.BaseDir, file.Name())
 				wm.addNoLock(newConfig)
-			} else if file.Mode().IsRegular() {
+			} else if file.Type().IsRegular() {
 				// go ahead and try to watch this, see if it matches
 				fpath := filepath.Join(c.BaseDir, file.Name())
 				if _, err := wm.fman.LoadFile(fpath); err != nil {
@@ -250,7 +245,11 @@ func (wm *WatchManager) addNoLock(c WatchConfig) error {
 	return nil
 }
 
+// scanRemoved re-adds removed directories that were recreated; like addDir it waits while the event queue is busy
 func (wm *WatchManager) scanRemoved() error {
+	if wm.queueBusy() {
+		return nil
+	}
 	wm.mtx.Lock()
 	defer wm.mtx.Unlock()
 	for k := range wm.removed {
@@ -311,32 +310,67 @@ func (wm *WatchManager) removeNoLock(path string) error {
 		return ErrNotReady
 	}
 	// See if it's already in the watched list
-	configs, ok := wm.watched[path]
-	if !ok {
+	if _, ok := wm.watched[path]; !ok {
 		// not watched, that's fine
 		return nil
 	}
-
-	if existing, ok := wm.removed[path]; ok {
-		// deduplicate configs
-	dedupLoop:
-		for _, a := range configs {
-			for _, b := range existing {
-				if a == b {
-					continue dedupLoop
-				}
-			}
-			existing = append(existing, a)
+	// a moved directory takes its watched subdirectories with it; drop the deepest first
+	var subs []string
+	prefix := strings.TrimSuffix(path, string(filepath.Separator)) + string(filepath.Separator)
+	for k := range wm.watched {
+		if strings.HasPrefix(k, prefix) {
+			subs = append(subs, k)
 		}
+	}
+	sort.Slice(subs, func(i, j int) bool { return len(subs[i]) > len(subs[j]) })
+	for _, s := range append(subs, path) {
+		wm.removeOneNoLock(s)
+	}
+	return nil
+}
+
+func (wm *WatchManager) removeOneNoLock(path string) {
+	// keep configs for scanRemoved to bring back, deduplicated
+	existing := wm.removed[path]
+dedupLoop:
+	for _, a := range wm.watched[path] {
+		if wm.parentReAddsNoLock(path, a) {
+			continue
+		}
+		for _, b := range existing {
+			if a == b {
+				continue dedupLoop
+			}
+		}
+		existing = append(existing, a)
+	}
+	if len(existing) > 0 {
 		wm.removed[path] = existing
-	} else {
-		wm.removed[path] = configs
 	}
 
 	delete(wm.watched, path)
-	wm.fman.RemoveDirectory(path)
-	wm.watcher.Remove(path)
-	return nil
+	if err := wm.fman.RemoveDirectory(path); err != nil {
+		wm.logger.Warn("failed to close followers of removed directory", log.KV("path", path), log.KVErr(err))
+	}
+	wm.unwatchDir(path)
+}
+
+// parentReAddsNoLock reports whether c is a recursive subdirectory config that
+// the still-watched parent's Create event will add back if path is recreated.
+func (wm *WatchManager) parentReAddsNoLock(path string, c WatchConfig) bool {
+	if !c.Recursive {
+		return false
+	}
+	parent := filepath.Dir(path)
+	for _, p := range wm.watched[parent] {
+		if p.Recursive {
+			p.BaseDir = path
+			if p == c {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func ExtractFilters(ff string) ([]string, error) {
@@ -459,6 +493,8 @@ func (wm *WatchManager) routine(errch chan error) {
 	defer tckr.Stop()
 	mkdirTicker := time.NewTicker(newDirTickInterval)
 	defer mkdirTicker.Stop()
+	houseC, houseStop := wm.houseTicker()
+	defer houseStop()
 
 watchRoutine:
 	for {
@@ -469,26 +505,18 @@ watchRoutine:
 			}
 
 			if err == fsnotify.ErrEventOverflow {
-				// grab the current value of the queue depth
-				d, rerr := os.ReadFile(MAX_QUEUED_EVENTS_PATH)
-				if rerr != nil {
-					// ignore the error but let us know please
-					d = []byte(fmt.Sprintf("could not read from %v", MAX_QUEUED_EVENTS_PATH))
-				}
-				wm.logger.Error("Filesystem notification error. Events are being dropped. Increase the queued events kernel parameter or decrease the number of tracked files.",
-					log.KVErr(err),
-					log.KV("max_queued_events", string(d)),
-					log.KV("help", "https://docs.gravwell.io/ingesters/file_follow.html#kernel-parameter-tuning"))
+				wm.logOverflow(err)
 			} else {
 				wm.logger.Error("fsnotify event queue error", log.KVErr(err)) //log it and continue
 			}
+			wm.eventsMissed()
 			err = nil
 		case evt, ok := <-wm.watcher.Events:
 			if !ok {
 				break watchRoutine
 			}
 			if evt.Op == fsnotify.Create {
-				fi, err := os.Stat(evt.Name)
+				fi, err := statEntry(evt.Name)
 				if err != nil {
 					continue
 				}
@@ -505,46 +533,62 @@ watchRoutine:
 						}
 						parent.BaseDir = evt.Name
 						wm.logger.Info("adding watcher for subdirectory", log.KV("path", evt.Name), log.KV("patterns", parent.FileFilter))
-						if err := wm.Add(parent); err != nil {
+						if err := wm.addDir(parent); err != nil {
 							wm.logger.Error("failed to add watcher for new directory", log.KV("path", evt.Name), log.KVErr(err))
 							continue
 						}
 					}
-				} else {
-					if ok, err := wm.watchNewFile(evt.Name); err != nil {
+				} else if !wm.deferNewFile(evt.Name) {
+					// one filter can fail while others start, so log both
+					ok, err := wm.watchNewFile(evt.Name)
+					if err != nil {
 						wm.logger.Error("failed to watch new file", log.KV("path", evt.Name), log.KVErr(err))
-					} else if ok {
+					}
+					if ok {
 						wm.logger.Info("watching new file", log.KV("path", evt.Name))
 					}
 				}
 			} else if evt.Op == fsnotify.Remove {
+				wm.dropPending(evt.Name)
 				// Try to remove it in case this was a directory we're watching
 				if err := wm.Remove(evt.Name); err != nil {
 					wm.logger.Error("error when trying to unwatch potential removed directory", log.KV("path", evt.Name), log.KVErr(err))
 				}
-				if ok, err := wm.deleteWatchedFile(evt.Name); err != nil {
+				if ok, err := wm.removedFile(evt.Name); err != nil {
 					wm.logger.Error("failed to stop watching file", log.KV("path", evt.Name), log.KVErr(err))
 				} else if ok {
 					wm.logger.Info("stopped watching file", log.KV("path", evt.Name))
 				}
 			} else if evt.Op == fsnotify.Rename {
+				wm.pendingRenamed(evt.Name)
+				// a directory moved away sends only a Rename
+				if err := wm.Remove(evt.Name); err != nil {
+					wm.logger.Error("error when trying to unwatch potential moved directory", log.KV("path", evt.Name), log.KVErr(err))
+				}
 				if err := wm.renameWatchedFile(evt.Name); err != nil {
 					wm.logger.Error("failed to track renamed file", log.KV("path", evt.Name), log.KVErr(err))
 				}
 			} else if evt.Op == fsnotify.Write {
-				// write event, check if we are watching the file, add if needed
-				if !wm.fman.IsWatched(evt.Name) {
-					if ok, err := wm.fman.LoadFile(evt.Name); err != nil {
+				// write event: start any follower that is missing, e.g. one whose filter failed earlier
+				if !wm.isPending(evt.Name) && !wm.fman.fullyFollowed(evt.Name) {
+					ok, err := wm.fman.LoadFile(evt.Name)
+					if err != nil {
 						wm.logger.Error("failed to watch file", log.KV("path", evt.Name), log.KVErr(err))
-					} else if ok {
+					}
+					if ok {
 						wm.logger.Info("watching file", log.KV("path", evt.Name))
 					}
+				} else {
+					wm.fman.Poke(evt.Name)
 				}
 			}
 		case <-tckr.C:
 			if err := wm.fman.FlushStates(); err != nil {
 				wm.logger.Error("failed to flush states", log.KVErr(err))
 			}
+			wm.minuteTick()
+		case <-houseC:
+			wm.housekeeping()
 		case <-mkdirTicker.C:
 			// Scan all the removed directories and see if they got recreated
 			if err := wm.scanRemoved(); err != nil {
@@ -586,10 +630,13 @@ func (wm *WatchManager) getWatchedFileList() (wfs []watchedFile, err error) {
 		}
 		wfs = append(wfs, tmp...)
 	}
-	//now sort by last modified date as a minor optimization
+	//now sort by last modified date, oldest first
 	if len(wfs) > 0 {
 		sort.SliceStable(wfs, func(i, j int) bool {
-			return wfs[i].modTime.Before(wfs[i].modTime)
+			if !wfs[i].modTime.Equal(wfs[j].modTime) {
+				return wfs[i].modTime.Before(wfs[j].modTime)
+			}
+			return wfs[i].pth < wfs[j].pth
 		})
 	}
 	return

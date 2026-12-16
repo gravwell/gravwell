@@ -60,22 +60,30 @@ type FollowerConfig struct {
 	State    *int64
 	FilterID int
 	Handler  handler
+	wantID   *FileId //the file must still be this one when opened, windows only
 }
 
 type follower struct {
 	FileName
-	filterId int
+	filterId int // index into FilterManager.filters, guarded by its lock
 	id       FileId
+	fin      *os.File
 	lnr      Reader
 	state    *int64
 	mtx      *sync.Mutex
 	running  int32
 	err      error
 	abortCh  chan bool
-	fsn      *fsnotify.Watcher
+	fsn      *fsnotify.Watcher //nil on windows, where the WatchManager pokes followers instead
+	poke     chan struct{}
 	wg       *sync.WaitGroup
 	lh       handler
-	lastAct  time.Time
+	// infoMtx guards lastAct and FileName. FileName writes also hold the
+	// FilterManager lock, so code holding that lock may read it without infoMtx.
+	infoMtx sync.Mutex
+	lastAct time.Time
+	deleted atomic.Bool  //the routine exited because the file went delete-pending, windows only
+	phase   atomic.Int32 //reading or claimed for closing, see enterRead, windows only
 }
 
 func NewFollower(cfg FollowerConfig) (*follower, error) {
@@ -92,14 +100,15 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 		return nil, err
 	}
 
-	if _, err := fin.Seek(*cfg.State, 0); err != nil {
+	start := atomic.LoadInt64(cfg.State)
+	if _, err := fin.Seek(start, 0); err != nil {
 		fin.Close()
 		return nil, err
 	}
 	rdrCfg := ReaderConfig{
 		Fin:        fin,
 		MaxLineLen: defaultMaxLine,
-		StartIndex: *cfg.State,
+		StartIndex: start,
 		Engine:     cfg.Engine,
 		EngineArgs: cfg.EngineArgs,
 	}
@@ -109,7 +118,7 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 		return nil, err
 	}
 
-	wtchr, err := fsnotify.NewWatcher()
+	wtchr, err := newFollowerWatcher()
 	if err != nil {
 		lnr.Close()
 		return nil, err
@@ -119,10 +128,12 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 	return &follower{
 		filterId: cfg.FilterID,
 		id:       id,
+		fin:      fin,
 		lnr:      lnr,
 		mtx:      &sync.Mutex{},
 		wg:       &sync.WaitGroup{},
 		fsn:      wtchr,
+		poke:     make(chan struct{}, 1),
 		lh:       cfg.Handler,
 		state:    cfg.State,
 		FileName: FileName{
@@ -139,6 +150,26 @@ func (f *follower) FilterId() int {
 
 func (f *follower) FileId() FileId {
 	return f.id
+}
+
+// filePath returns the followed path; the FilterManager may rename it while running.
+func (f *follower) filePath() string {
+	f.infoMtx.Lock()
+	defer f.infoMtx.Unlock()
+	return f.FilePath
+}
+
+// setFileName renames the follower; the caller must hold the FilterManager lock.
+func (f *follower) setFileName(fn FileName) {
+	f.infoMtx.Lock()
+	f.FileName = fn
+	f.infoMtx.Unlock()
+}
+
+func (f *follower) setLastAct(t time.Time) {
+	f.infoMtx.Lock()
+	f.lastAct = t
+	f.infoMtx.Unlock()
 }
 
 // lastFileModTime is a helper that pulls back the file modification time
@@ -194,8 +225,8 @@ func (f *follower) Sync(qc chan os.Signal) (bool, error) {
 				if ln, err = f.lnr.ReadRemaining(); err != nil {
 					return false, err
 				} else if len(ln) > 0 {
-					if err = f.lh.HandleLog(ln, time.Now(), f.FilePath); err == nil {
-						*f.state = f.lnr.Index()
+					if err = f.lh.HandleLog(ln, time.Now(), f.filePath()); err == nil {
+						atomic.StoreInt64(f.state, f.lnr.Index())
 					}
 				}
 			}
@@ -203,11 +234,11 @@ func (f *follower) Sync(qc chan os.Signal) (bool, error) {
 		}
 		//actually handle the line
 		now := time.Now()
-		if err := f.lh.HandleLog(ln, now, f.FilePath); err != nil {
+		if err := f.lh.HandleLog(ln, now, f.filePath()); err != nil {
 			return false, err
 		}
-		*f.state = f.lnr.Index()
-		f.lastAct = now
+		atomic.StoreInt64(f.state, f.lnr.Index())
+		f.setLastAct(now)
 		// This makes sure we don't read forever, in case the writer is really fast
 		// and the connection to the indexer isn't.
 		if f.lnr.Index() >= size {
@@ -215,7 +246,7 @@ func (f *follower) Sync(qc chan os.Signal) (bool, error) {
 		}
 		select {
 		case <-qc:
-			f.lastAct = now
+			f.setLastAct(now)
 			return true, nil //just asked to quit
 		default:
 		}
@@ -232,8 +263,10 @@ func (f *follower) Start() error {
 	if f.abortCh != nil || f.running != 0 {
 		return ErrAlreadyStarted
 	}
-	if err := f.fsn.Add(f.FilePath); err != nil {
-		return err
+	if f.fsn != nil {
+		if err := f.fsn.Add(f.FilePath); err != nil {
+			return err
+		}
 	}
 	f.abortCh = make(chan bool, 1)
 	f.running = 1
@@ -269,13 +302,23 @@ func (f *follower) Close() error {
 	if f.abortCh != nil && atomic.LoadInt32(&f.running) != 0 {
 		f.stop()
 	}
-	if err := f.fsn.Close(); err != nil {
+	if err := closeWatcher(f.fsn); err != nil {
 		f.err = err
 	}
-	if err := f.lnr.Close(); err != nil {
-		f.err = err
+	if !f.readerReleased() {
+		if err := f.lnr.Close(); err != nil {
+			f.err = err
+		}
 	}
 	return f.err
+}
+
+// Poke has the routine read new lines now, without waiting for its ticker
+func (f *follower) Poke() {
+	select {
+	case f.poke <- struct{}{}:
+	default:
+	}
 }
 
 func (f *follower) Running() bool {
@@ -288,6 +331,8 @@ func (f *follower) Running() bool {
 }
 
 func (f *follower) IdleDuration() time.Duration {
+	f.infoMtx.Lock()
+	defer f.infoMtx.Unlock()
 	return time.Since(f.lastAct)
 }
 
@@ -296,6 +341,10 @@ func (f *follower) IdleDuration() time.Duration {
 // If we got a writeEvent and ReadLine returns an EOF, we need to check
 // and make sure the file wasn't truncated
 func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
+	if !f.enterRead() {
+		return nil //being closed
+	}
+	defer f.leaveRead()
 	var hit bool
 	for {
 		ln, ok, sawEOF, err := f.lnr.ReadEntry()
@@ -308,9 +357,9 @@ func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
 			if err != nil {
 				return err
 			}
-			if sz < *f.state {
+			if sz < atomic.LoadInt64(f.state) {
 				// the file must have been truncated
-				*f.state = 0
+				atomic.StoreInt64(f.state, 0)
 				if err = f.lnr.SeekFile(0); err != nil {
 					return err
 				}
@@ -320,16 +369,16 @@ func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
 			// e.g. no trailing newline or delimiter, but what IS there has been sitting for XYZ seconds
 			// go ahead and consume it
 			var force bool
-			if idleTime := time.Since(f.lastAct); (idleTime > maxIdleDataTime && allowPartial) || removing {
+			if idleTime := f.IdleDuration(); (idleTime > maxIdleDataTime && allowPartial) || removing {
 				force = true
 			}
 			if force {
 				if ln, err = f.lnr.ReadRemaining(); err != nil {
 					return err
 				} else if len(ln) > 0 {
-					if err = f.lh.HandleLog(ln, time.Now(), f.FilePath); err == nil {
+					if err = f.lh.HandleLog(ln, time.Now(), f.filePath()); err == nil {
 						hit = true
-						*f.state = f.lnr.Index()
+						atomic.StoreInt64(f.state, f.lnr.Index())
 					}
 				}
 				return err
@@ -337,14 +386,14 @@ func (f *follower) processLines(writeEvent, removing, allowPartial bool) error {
 			break
 		}
 		//actually handle the line
-		if err := f.lh.HandleLog(ln, time.Now(), f.FilePath); err != nil {
+		if err := f.lh.HandleLog(ln, time.Now(), f.filePath()); err != nil {
 			return err
 		}
-		*f.state = f.lnr.Index()
+		atomic.StoreInt64(f.state, f.lnr.Index())
 		hit = true
 	}
 	if hit {
-		f.lastAct = time.Now()
+		f.setLastAct(time.Now())
 	}
 	return nil
 }
@@ -354,7 +403,7 @@ func (f *follower) routine() {
 	defer func(r *int32) {
 		atomic.CompareAndSwapInt32(r, 1, 0)
 	}(&f.running)
-	tckr := time.NewTicker(tickInterval)
+	tckr := time.NewTicker(followerTick)
 	defer tckr.Stop()
 
 	if err := f.processLines(false, false, false); err != nil {
@@ -364,16 +413,36 @@ func (f *follower) routine() {
 		}
 		return
 	}
+	delC, delStop := deleteCheckTicker()
+	defer delStop()
+	var fsEvents <-chan fsnotify.Event
+	var fsErrors <-chan error
+	if f.fsn != nil {
+		fsEvents, fsErrors = f.fsn.Events, f.fsn.Errors
+	}
 routineLoop:
 	for {
 		select {
-		case err, ok := <-f.fsn.Errors:
+		case <-delC:
+			if f.releaseIfDeleted() {
+				return
+			}
+		case err, ok := <-fsErrors:
 			if !ok {
 				break routineLoop
 			}
 			f.err = err
 			break routineLoop
-		case evt, ok := <-f.fsn.Events:
+		case <-f.poke: //the WatchManager saw a write
+			if err := f.processLines(true, false, false); err != nil {
+				f.lnr.Close()
+				if !os.IsNotExist(err) {
+					f.err = err
+				}
+				return
+			}
+			tckr.Reset(followerTick)
+		case evt, ok := <-fsEvents:
 			if !ok {
 				break routineLoop
 			}
@@ -395,14 +464,17 @@ routineLoop:
 					}
 					return
 				}
-				tckr.Reset(tickInterval)
+				tckr.Reset(followerTick)
 			}
 		case <-tckr.C:
+			if f.releaseIfDeleted() {
+				return
+			}
 			//just loop and attempt to get some lines
 			//this is purely to deal with race conditions where lines come in when we are starting up
 			//causing us to miss the event
 			//this whole process is kind of racy, so every iteration we attempt to process lines
-			if err := f.processLines(false, false, true); err != nil {
+			if err := f.processLines(tickChecksTruncation, false, true); err != nil {
 				f.lnr.Close()
 				if !os.IsNotExist(err) {
 					f.err = err
