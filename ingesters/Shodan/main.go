@@ -61,7 +61,7 @@ var (
 	confdLoc       = flag.String("config-overlays", ``, "Location for configuration overlay files")
 	verbose        = flag.Bool("v", false, "Display verbose status updates to stdout")
 	ver            = flag.Bool("version", false, "Print the version information and exit")
-	stderrOverride = flag.String("stderr", "", "Redirect stderr to a shared memory file")
+	stderrOverride = flag.String("stderr", "", "Redirect stderr to a file of this name in TMPDIR")
 
 	lg      *log.Logger
 	debugOn bool
