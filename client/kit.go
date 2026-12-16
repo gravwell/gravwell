@@ -152,16 +152,13 @@ func (c *Client) GetKit(id string) (ki types.KitState, err error) {
 // InstallKit tells the webserver to install a staged kit. The id parameter
 // is the ID of the staged kit. The cfg parameter provides install-time
 // options.
-func (c *Client) InstallKit(id string, cfg types.KitConfig) (installId int, err error) {
+func (c *Client) InstallKit(id string, cfg types.KitInstallConfig) (installId int, err error) {
 	return c.post[types.KitInstallRequest, int](kitInstallsUrl(), &types.KitInstallRequest{ID: id, Config: cfg})
 }
 
 // ModifyKit tells the webserver to change parameters on an installed kit.
-// The id parameter is the ID of the installed kit. The cfg parameter provides
-// the desired changes, with the following fields being respected: Global, InstallationGroup,
-// and Labels.
-func (c *Client) ModifyKit(id string, cfg types.KitConfig) (report types.KitModifyReport, err error) {
-	return c.patch[types.KitConfig, types.KitModifyReport](kitsIdUrl(id), cfg)
+func (c *Client) ModifyKit(id string, cfg types.KitModifyConfig) (report types.KitModifyReport, err error) {
+	return c.patch[types.KitModifyConfig, types.KitModifyReport](kitsIdUrl(id), cfg)
 }
 
 // DeleteKit uninstalls a kit (specified by ID). Note that if kit items
