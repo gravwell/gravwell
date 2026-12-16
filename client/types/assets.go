@@ -1,7 +1,9 @@
 package types
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 )
 
 // AllowedOperations is the set of filter operators the registry accepts.
@@ -48,14 +50,16 @@ type QueryOptions struct {
 }
 
 const (
-	QueryOptionsDefaultLimit    = 100
-	QueryOptionsMaxLimit        = 1000
-	QueryOptionsMaxVersion      = 2147483647
-	QueryOptionsMaxFilters      = 30
-	QueryOptionsMaxFilterValues = 100
+	QueryOptionsDefaultLimit          = 100
+	QueryOptionsDefaultOrderDirection = "asc"
+	QueryOptionsMaxLimit              = 1000
+	QueryOptionsMaxVersion            = 2147483647
+	QueryOptionsMaxFilters            = 30
+	QueryOptionsMaxFilterValues       = 100
 )
 
 var ErrBadQueryOptionsLimit = fmt.Errorf("limit must be 0 < x <= %d", QueryOptionsMaxLimit)
+var ErrBadOrderDirection = errors.New(`OrderDirection must be "asc" or "desc"`)
 var ErrBadQueryOptionsVersion = fmt.Errorf("version must be -1 <= x <= %d", QueryOptionsMaxVersion)
 var ErrTooManyFilters = fmt.Errorf("at most %d filters are allowed", QueryOptionsMaxFilters)
 var ErrTooManyFilterValues = fmt.Errorf("a filter can have at most %d values", QueryOptionsMaxFilterValues)
@@ -64,7 +68,8 @@ var ErrTooManyFilterValues = fmt.Errorf("a filter can have at most %d values", Q
 // An empty request against a list endpoint will default to these values.
 func DefaultQueryOptions() QueryOptions {
 	return QueryOptions{
-		Limit: QueryOptionsDefaultLimit,
+		Limit:          QueryOptionsDefaultLimit,
+		OrderDirection: QueryOptionsDefaultOrderDirection,
 	}
 }
 
@@ -72,6 +77,9 @@ func DefaultQueryOptions() QueryOptions {
 func (qo QueryOptions) Validate() error {
 	if qo.Limit < 1 || qo.Limit > QueryOptionsMaxLimit {
 		return ErrBadQueryOptionsLimit
+	}
+	if !slices.Contains([]string{"asc", "desc"}, qo.OrderDirection) {
+		return ErrBadOrderDirection
 	}
 	if qo.Version < -1 {
 		return ErrBadQueryOptionsVersion
