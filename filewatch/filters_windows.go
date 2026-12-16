@@ -35,6 +35,8 @@ type fmPlatform struct {
 	closedByKey   map[FileName]*closedFile
 	closedByPath  map[string][]*closedFile //last path each was seen at, kept after a new file takes the name
 	drains        sync.WaitGroup
+	started       map[FileId]startedAt //where each file was last started, so a late Create for it resumes it
+	startedPrune  time.Time
 }
 
 // closedFile remembers a file that Close-Inactive closed, so a rename or a new file under its name is recognized
@@ -183,8 +185,8 @@ func (f *FilterManager) CloseInactive() {
 		f.closedByPath = map[string][]*closedFile{}
 	}
 	for k, flw := range f.followers {
-		if flw.Deleted() || flw.IdleDuration() < f.closeInactive || !flw.claimForClose() {
-			continue //PruneDeleted handles deleted files, a busy one is closed next time
+		if flw.Deleted() || flw.IdleDuration() < f.closeInactive || flw.openElsewhere() || !flw.claimForClose() {
+			continue //PruneDeleted handles deleted files; one still held by its writer or busy waits
 		}
 		if st, ok := f.states[k]; ok {
 			cf := &closedFile{key: k, id: flw.FileId(), state: st, seen: k.FilePath}
@@ -391,13 +393,19 @@ func readRest(lg ingest.IngestLogger, j drainJob) {
 		lg.Warn("failed to open rotated file", log.KV("path", p), log.KVErr(err))
 		return
 	}
-	//nothing more is coming under a followed name, so take a last partial line too, once the writer has gone quiet
+	//nothing more is coming under a followed name, so take a last partial line too, once the writer has gone quiet.
+	//Server 2016 doesn't update the write time while the writer holds the file, so watch the size
+	last := int64(-1)
 	for try := 0; err == nil && try < drainIdleTries; try++ {
-		if err = fl.processLines(false, false, false); err == nil && time.Since(fl.lastFileModTime()) < maxIdleCloseTime {
-			time.Sleep(maxIdleCloseTime)
-			continue
+		if err = fl.processLines(false, false, false); err != nil {
+			break
 		}
-		break
+		sz := fl.fileSize()
+		if atomic.LoadInt64(fl.state) >= sz || sz == last {
+			break //no partial line (the state only passes whole lines), or the file didn't grow for a whole wait
+		}
+		last = sz
+		time.Sleep(maxIdleCloseTime)
 	}
 	if err == nil {
 		err = fl.processLines(false, true, false)
@@ -514,4 +522,83 @@ func (f *FilterManager) byteOffsetState(k FileName) bool {
 		}
 	}
 	return false
+}
+
+// Missed reports a wanted file the manager lost track of: no follower and no saved state under fpath (never seen),
+// or, rotated, a follower there that holds another file (a rotation whose events were dropped)
+func (f *FilterManager) Missed(fpath string, id FileId) (missed, rotated bool) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	dir, name := filepath.Dir(fpath), filepath.Base(fpath)
+	for _, v := range f.filters {
+		if v.loc != dir || !f.matchFile(v.mtchs, name) {
+			continue
+		}
+		stid := FileName{BaseName: v.bname, FilePath: fpath}
+		if flw, ok := f.followers[stid]; ok {
+			if flw.FileId() != id {
+				return true, true
+			}
+			continue
+		}
+		if _, ok := f.states[stid]; !ok {
+			missed = true
+		}
+	}
+	return
+}
+
+// FollowedIDs maps the file ID of each live follower to the path it is kept under
+func (f *FilterManager) FollowedIDs() map[FileId]string {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	ids := make(map[FileId]string, len(f.followers))
+	for k, flw := range f.followers {
+		if !flw.Deleted() {
+			ids[flw.FileId()] = k.FilePath
+		}
+	}
+	return ids
+}
+
+// startedAt is where and when a follower was last started on a file
+type startedAt struct {
+	path string
+	at   time.Time
+}
+
+// noteStarted records that a follower started on file id at fpath, forgetting files started over an hour ago.
+// Caller MUST HOLD THE LOCK
+func (f *FilterManager) noteStarted(id FileId, fpath string) {
+	now := time.Now()
+	if f.started == nil {
+		f.started = map[FileId]startedAt{}
+	}
+	if now.Sub(f.startedPrune) > time.Minute {
+		f.startedPrune = now
+		for k, v := range f.started {
+			if now.Sub(v.at) > time.Hour {
+				delete(f.started, k)
+			}
+		}
+	}
+	f.started[id] = startedAt{path: fpath, at: now}
+}
+
+// startedHere reports a file we already started at fpath. A Create for it is late, queued behind events we fell behind
+// on while an overflow rescan or a Write started it, and must not reset the offset read to. Caller MUST HOLD THE LOCK
+func (f *FilterManager) startedHere(id FileId, fpath string) bool {
+	s, ok := f.started[id]
+	return ok && s.path == fpath
+}
+
+// Poke has the followers of fpath read now; they have no watcher of their own here
+func (f *FilterManager) Poke(fpath string) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	for _, v := range f.filters {
+		if flw, ok := f.followers[FileName{BaseName: v.bname, FilePath: fpath}]; ok {
+			flw.Poke()
+		}
+	}
 }

@@ -23,11 +23,11 @@ import (
 const (
 	MajorVersion = 5
 	MinorVersion = 10
-	PointVersion = 3
+	PointVersion = 4
 )
 
 var (
-	BuildDate time.Time = time.Date(2026, 10, 30, 23, 59, 59, 0, time.UTC)
+	BuildDate time.Time = time.Date(2026, 12, 14, 23, 59, 59, 0, time.UTC)
 )
 
 func PrintVersion(wtr io.Writer) {
