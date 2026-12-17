@@ -786,7 +786,7 @@ func TestDeletedAtMarshalsNullable(t *testing.T) {
 
 // TestMapResponseRoundTrip covers heatmap and pointmap responses with and without entries (issues#3487).
 func TestMapResponseRoundTrip(t *testing.T) {
-	hm := []types.HeatmapValue{{Location: types.Location{Lat: 1.5, Long: -2.5}, Magnitude: 3}, {Location: types.Location{Lat: 4, Long: 5}}}
+	hm := []types.HeatmapValue{{Lat: 1.5, Long: -2.5, Magnitude: 3}, {Lat: 4, Long: 5}}
 	pm := []types.PointmapValue{{Loc: types.Location{Lat: 1.5, Long: -2.5}}, {Loc: types.Location{Lat: 4, Long: 5}}}
 	tests := []struct {
 		name    string
