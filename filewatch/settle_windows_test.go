@@ -1,5 +1,4 @@
 //go:build windows
-// +build windows
 
 /*************************************************************************
  * Copyright 2026 Gravwell, Inc. All rights reserved.
@@ -27,7 +26,7 @@ func appendNamed(t *testing.T, pth, prefix string, n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		fmt.Fprintf(fout, "%s-%d\n", prefix, i)
 	}
 	if err = fout.Close(); err != nil {
@@ -176,7 +175,7 @@ func TestStateSavedOnClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	const files = 50
-	for i := 0; i < files; i++ {
+	for i := range files {
 		appendNamed(t, filepath.Join(dir, fmt.Sprintf("job_%03d.log", i)), fmt.Sprintf("job%d", i), 3)
 	}
 	waitWithin(t, 10*time.Second, "all lines", func() bool { return lh.count() == files*3 })
@@ -253,7 +252,7 @@ func TestListDirIds(t *testing.T) {
 	}
 	//long names so the listing takes more than one read
 	want := map[string]FileId{}
-	for i := 0; i < 600; i++ {
+	for i := range 600 {
 		p := filepath.Join(dir, fmt.Sprintf("%s-%04d.log", strings.Repeat("n", 100), i))
 		if err := os.WriteFile(p, nil, 0640); err != nil {
 			t.Fatal(err)
@@ -298,9 +297,9 @@ func TestNoTouchOnUnwantedFiles(t *testing.T) {
 	var failed int
 	var first error
 	const n = 2000
-	for i := 0; i < n; i++ {
+	for i := range n {
 		p := filepath.Join(dir, fmt.Sprintf("capture_%d.tmp", i%10))
-		for pass := 0; pass < 2; pass++ {
+		for range 2 {
 			fout, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640)
 			if err != nil {
 				if failed++; first == nil {
@@ -361,7 +360,7 @@ func TestFollowerCloseAfterWatchOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitWithin(t, 5*time.Second, "first lines", func() bool { return lh.count() == 10 })
-	for i := 0; i < 40000; i++ {
+	for i := range 40000 {
 		x := filepath.Join(dir, fmt.Sprintf("churn-%d.tmp", i%500))
 		if err := os.WriteFile(x, nil, 0640); err == nil {
 			os.Remove(x)
@@ -397,8 +396,8 @@ func TestFollowerSurvivesWatchOverflowWhileBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond) //blocked on the first line
-	for round := 0; round < 3; round++ {
-		for i := 0; i < 20000; i++ {
+	for round := range 3 {
+		for i := range 20000 {
 			x := filepath.Join(dir, fmt.Sprintf("churn-%d.tmp", i%500))
 			if err := os.WriteFile(x, nil, 0640); err == nil {
 				os.Remove(x)

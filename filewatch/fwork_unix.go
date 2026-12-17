@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || freebsd
 
 /*************************************************************************
  * Copyright 2017 Gravwell, Inc. All rights reserved.

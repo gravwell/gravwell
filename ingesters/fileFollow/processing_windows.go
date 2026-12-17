@@ -22,13 +22,13 @@ import (
 
 	"golang.org/x/sys/windows/svc"
 
-	"github.com/gravwell/gravwell/v3/filewatch"
-	"github.com/gravwell/gravwell/v3/ingest"
-	"github.com/gravwell/gravwell/v3/ingest/config"
-	"github.com/gravwell/gravwell/v3/ingest/processors"
-	"github.com/gravwell/gravwell/v3/ingesters/utils"
-	"github.com/gravwell/gravwell/v3/ingesters/version"
-	"github.com/gravwell/gravwell/v3/timegrinder"
+	"github.com/gravwell/gravwell/v4/filewatch"
+	"github.com/gravwell/gravwell/v4/ingest"
+	"github.com/gravwell/gravwell/v4/ingest/config"
+	"github.com/gravwell/gravwell/v4/ingest/processors"
+	"github.com/gravwell/gravwell/v4/ingesters/utils"
+	"github.com/gravwell/gravwell/v4/ingesters/version"
+	"github.com/gravwell/gravwell/v4/timegrinder"
 )
 
 const (
@@ -478,7 +478,7 @@ func (m *mainService) init(ctx context.Context) error {
 	return err
 }
 
-func debugPrint(f string, args ...interface{}) {
+func debugPrint(f string, args ...any) {
 	infoout(f, args...)
 }
 
@@ -496,7 +496,7 @@ func relayContextChannel(ctx context.Context) (qc chan os.Signal) {
 func summarizeCancelled(msg string) string {
 	var n int
 	var other []string
-	for _, p := range strings.Split(msg, " : ") {
+	for p := range strings.SplitSeq(msg, " : ") {
 		if p = strings.TrimSpace(p); p == context.Canceled.Error() {
 			n++
 		} else if p != "" {

@@ -24,8 +24,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/gravwell/gravwell/v3/ingest"
-	"github.com/gravwell/gravwell/v3/ingest/log"
+	"github.com/gravwell/gravwell/v4/ingest/log"
 )
 
 const (
@@ -58,7 +57,7 @@ type WatchManager struct {
 	removed map[string][]WatchConfig
 
 	routineRet chan error
-	logger     ingest.IngestLogger
+	logger     log.IngestLogger
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wmPlatform //New-File-Delay and Close-Inactive, windows only
@@ -90,7 +89,7 @@ func NewWatcher(stateFilePath string) (*WatchManager, error) {
 		watcher: w,
 		watched: map[string][]WatchConfig{},
 		removed: map[string][]WatchConfig{},
-		logger:  ingest.NoLogger(),
+		logger:  log.NoLogger(),
 		ctx:     ctx,
 		cancel:  cancel,
 	}, nil
@@ -104,12 +103,12 @@ func (wm *WatchManager) Context() context.Context {
 	return wm.ctx
 }
 
-func (wm *WatchManager) SetLogger(lgr ingest.IngestLogger) {
+func (wm *WatchManager) SetLogger(lgr log.IngestLogger) {
 	wm.mtx.Lock()
 	defer wm.mtx.Unlock()
 
 	if lgr == nil {
-		wm.logger = ingest.NoLogger()
+		wm.logger = log.NoLogger()
 	} else {
 		wm.logger = lgr
 	}

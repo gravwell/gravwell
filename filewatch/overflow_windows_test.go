@@ -1,5 +1,4 @@
 //go:build windows
-// +build windows
 
 /*************************************************************************
  * Copyright 2026 Gravwell, Inc. All rights reserved.
@@ -27,7 +26,7 @@ import (
 func floodDir(t *testing.T, dir string, n int) {
 	t.Helper()
 	pad := strings.Repeat("x", 80)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		x := filepath.Join(dir, fmt.Sprintf("churn-%05d-%s.tmp", i, pad))
 		if err := os.WriteFile(x, []byte("x"), 0640); err != nil {
 			t.Fatal(err)
@@ -164,7 +163,7 @@ func TestRescanStartsMissedFiles(t *testing.T) {
 	if _, err := w.fman.LoadFile(filepath.Join(dir, "seen.log")); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		appendNamed(t, filepath.Join(dir, fmt.Sprintf("job_%d.log", i)), fmt.Sprintf("j%d-", i), 3)
 	}
 	appendNamed(t, filepath.Join(dir, "capture.tmp"), "x", 1)
@@ -176,7 +175,7 @@ func TestRescanStartsMissedFiles(t *testing.T) {
 	if n := w.Followers(); n != 5 {
 		t.Fatalf("followers after the rescan: %d, want 5 (Max-Files-Watched)", n)
 	}
-	for i := 0; i < 20; i++ { //the queued Creates arrive late
+	for i := range 20 { //the queued Creates arrive late
 		if _, err := w.watchNewFile(filepath.Join(dir, fmt.Sprintf("job_%d.log", i))); err != nil {
 			t.Fatal(err)
 		}
