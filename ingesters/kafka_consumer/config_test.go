@@ -95,6 +95,7 @@ func TestFetchSizes(t *testing.T) {
 		{`1.5MB`, ``, 0, 0, true}, // fractional sizes are rejected
 		{`1GB`, ``, 0, 0, true},   // bigger than sarama.MaxResponseSize
 		{`99999999999999`, ``, 0, 0, true},
+		{``, `2147483648`, 0, 0, true}, // one past math.MaxInt32
 	}
 	for i, tt := range tests {
 		cc := ConfigConsumer{Fetch_Default: tt.def, Fetch_Max: tt.max}

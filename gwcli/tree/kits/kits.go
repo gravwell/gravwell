@@ -926,7 +926,7 @@ func build() action.Pair {
 					lr, err := client.Collect(types.QueryOptions{
 						Filters:        []types.Filter{{Key: "KitID", Operation: "=", Values: []any{rebuild}}},
 						OrderBy:        "CreatedAt",
-						OrderDirection: "DESC",
+						OrderDirection: "desc",
 						Limit:          1,
 					}, connection.Client.ListKitBuildHistory, 1)
 					if err != nil {
