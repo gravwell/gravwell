@@ -28,7 +28,7 @@ type DashboardCreate struct {
 	LinkZooming bool
 	LiveUpdate  DashboardLiveUpdateSettings
 	Searches    map[string]DashboardSearchable
-	Tiles       map[string]DashboardTile
+	Tiles       map[string]DashboardTileCreate
 	Timeframe   Timeframe
 }
 
@@ -40,7 +40,7 @@ func (d Dashboard) ToCreate() DashboardCreate {
 		LinkZooming:        d.LinkZooming,
 		LiveUpdate:         d.LiveUpdate,
 		Searches:           d.Searches,
-		Tiles:              d.Tiles,
+		Tiles:              DashboardTilesToCreate(d.Tiles),
 		Timeframe:          d.Timeframe,
 	}
 }
@@ -93,13 +93,92 @@ type Searchable struct {
 	QueryString string `json:",omitempty"`
 }
 
-// DashboardTile describes a tile that is part of a Dashboard.
+// DashboardTile describes a tile that is part of a Dashboard, as a response sends it.
 type DashboardTile struct {
-	Name              string
-	SearchKey         string
-	ShowZoom          bool
+	Name      string
+	SearchKey string
+	ShowZoom  bool
+	// Null if the tile shows its results with no stats.
+	Stats             Nullable[DashboardTileStats]
 	TileConfig        DashboardTileConfig
 	VisualizerOptions DashboardTileVisualizerOptions
+}
+
+// DashboardTileStats is the stats operations and bins applied to a tile's results.
+type DashboardTileStats struct {
+	Operations ResultsRequestStatsOperationList
+	// Null if the operations run over the whole time range, with no bins.
+	Over Nullable[ResultsRequestStatsOver]
+}
+
+// DashboardTileCreate describes a tile as a request sends it.
+// A DashboardPatch that sets Tiles replaces every tile, so it sends each tile whole too.
+type DashboardTileCreate struct {
+	Name      string
+	SearchKey string
+	ShowZoom  bool
+	// Unset means no stats.
+	Stats             Optional[ResultsRequestStats] `json:",omitzero"`
+	TileConfig        DashboardTileConfig
+	VisualizerOptions DashboardTileVisualizerOptions
+}
+
+// ToTile converts t into the DashboardTile it is stored and served as.
+func (t DashboardTileCreate) ToTile() DashboardTile {
+	tile := DashboardTile{
+		Name:              t.Name,
+		SearchKey:         t.SearchKey,
+		ShowZoom:          t.ShowZoom,
+		TileConfig:        t.TileConfig,
+		VisualizerOptions: t.VisualizerOptions,
+	}
+	if t.Stats.IsSet() {
+		s := t.Stats.Value()
+		stats := DashboardTileStats{Operations: s.Operations}
+		if s.Over.IsSet() {
+			stats.Over.Set(s.Over.Value())
+		}
+		tile.Stats.Set(stats)
+	}
+	return tile
+}
+
+// ToCreate converts t into a DashboardTileCreate with every creatable field set.
+func (t DashboardTile) ToCreate() DashboardTileCreate {
+	c := DashboardTileCreate{
+		Name:              t.Name,
+		SearchKey:         t.SearchKey,
+		ShowZoom:          t.ShowZoom,
+		TileConfig:        t.TileConfig,
+		VisualizerOptions: t.VisualizerOptions,
+	}
+	if !t.Stats.IsNull() {
+		s := t.Stats.Value()
+		stats := ResultsRequestStats{Operations: s.Operations}
+		if !s.Over.IsNull() {
+			stats.Over.Set(s.Over.Value())
+		}
+		c.Stats.Set(stats)
+	}
+	return c
+}
+
+// DashboardTilesFromCreate converts every tile of a create or patch into its DashboardTile.
+func DashboardTilesFromCreate(tiles map[string]DashboardTileCreate) map[string]DashboardTile {
+	out := make(map[string]DashboardTile, len(tiles))
+	for k, t := range tiles {
+		out[k] = t.ToTile()
+	}
+	return out
+}
+
+// DashboardTilesToCreate takes a result tile map and converts each tile to its Create variant.
+func DashboardTilesToCreate(tiles map[string]DashboardTile) map[string]DashboardTileCreate {
+	out := make(map[string]DashboardTileCreate, len(tiles))
+	for k, t := range tiles {
+		out[k] = t.ToCreate()
+	}
+	return out
 }
 
 // DashboardTileVisualizerOptions describes the options used to configure the tile's visualizer.
@@ -124,7 +203,7 @@ type DashboardPatch struct {
 	LinkZooming Optional[bool]                           `json:",omitzero"`
 	LiveUpdate  Optional[DashboardLiveUpdateSettings]    `json:",omitzero"`
 	Searches    Optional[map[string]DashboardSearchable] `json:",omitzero"`
-	Tiles       Optional[map[string]DashboardTile]       `json:",omitzero"`
+	Tiles       Optional[map[string]DashboardTileCreate] `json:",omitzero"`
 	Timeframe   Optional[Timeframe]                      `json:",omitzero"`
 }
 
@@ -136,7 +215,7 @@ func (d Dashboard) ToPatch() DashboardPatch {
 		LinkZooming:       NewOptional(d.LinkZooming),
 		LiveUpdate:        NewOptional(d.LiveUpdate),
 		Searches:          NewOptional(d.Searches),
-		Tiles:             NewOptional(d.Tiles),
+		Tiles:             NewOptional(DashboardTilesToCreate(d.Tiles)),
 		Timeframe:         NewOptional(d.Timeframe),
 	}
 }
