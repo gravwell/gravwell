@@ -484,6 +484,10 @@ func NewDynamicConfigManager(ctx context.Context, c Config, guid uuid.UUID, lgr 
 		poll:         make(chan struct{}, 1),
 		pollInterval: c.PollInterval(),
 	}
+	if c.Insecure_Skip_TLS_Verify {
+		lgr.Warn("dynamic configuration is not verifying the webserver's TLS certificate",
+			log.KV("setting", `Insecure-Skip-TLS-Verify`))
+	}
 	// our own cancellable view of the caller's context, so Close stops the background
 	// client without the caller having to cancel anything
 	dcm.ctx, dcm.cancel = context.WithCancel(ctx)
