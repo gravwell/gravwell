@@ -956,7 +956,7 @@ func TestHeldWriterHelper(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		for i := 0; i < 20; i++ {
+		for i := range 20 {
 			fmt.Fprintf(fout, "b%d-%d\n", batch, i)
 		}
 	}

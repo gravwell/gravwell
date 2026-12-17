@@ -360,7 +360,7 @@ func TestFollowerCloseAfterWatchOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitWithin(t, 5*time.Second, "first lines", func() bool { return lh.count() == 10 })
-	for i := 0; i < 40000; i++ {
+	for i := range 40000 {
 		x := filepath.Join(dir, fmt.Sprintf("churn-%d.tmp", i%500))
 		if err := os.WriteFile(x, nil, 0640); err == nil {
 			os.Remove(x)
@@ -397,7 +397,7 @@ func TestFollowerSurvivesWatchOverflowWhileBlocked(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond) //blocked on the first line
 	for round := 0; round < 3; round++ {
-		for i := 0; i < 20000; i++ {
+		for i := range 20000 {
 			x := filepath.Join(dir, fmt.Sprintf("churn-%d.tmp", i%500))
 			if err := os.WriteFile(x, nil, 0640); err == nil {
 				os.Remove(x)

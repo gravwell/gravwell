@@ -496,7 +496,7 @@ func relayContextChannel(ctx context.Context) (qc chan os.Signal) {
 func summarizeCancelled(msg string) string {
 	var n int
 	var other []string
-	for _, p := range strings.Split(msg, " : ") {
+	for p := range strings.SplitSeq(msg, " : ") {
 		if p = strings.TrimSpace(p); p == context.Canceled.Error() {
 			n++
 		} else if p != "" {
