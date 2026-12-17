@@ -207,41 +207,23 @@ func (hv *HeatmapValue) UnmarshalJSON(data []byte) error {
 }
 
 func (x PointmapResponse) MarshalJSON() ([]byte, error) {
-	base, err := json.Marshal(x.BaseResponse)
-	if err != nil {
-		return nil, err
-	}
-	base[len(base)-1] = ','
-
-	e, err := json.Marshal(&struct {
+	return json.Marshal(&struct {
+		BaseResponse
 		Entries []PointmapValue `json:",omitempty"`
 	}{
-		Entries: x.Entries,
+		BaseResponse: x.BaseResponse,
+		Entries:      x.Entries,
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	return append(base, e[1:]...), nil
 }
 
 func (x HeatmapResponse) MarshalJSON() ([]byte, error) {
-	base, err := json.Marshal(x.BaseResponse)
-	if err != nil {
-		return nil, err
-	}
-	base[len(base)-1] = ','
-
-	e, err := json.Marshal(&struct {
+	return json.Marshal(&struct {
+		BaseResponse
 		Entries []HeatmapValue `json:",omitempty"`
 	}{
-		Entries: x.Entries,
+		BaseResponse: x.BaseResponse,
+		Entries:      x.Entries,
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	return append(base, e[1:]...), nil
 }
 
 func (x P2PResponse) MarshalJSON() ([]byte, error) {
