@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
@@ -30,6 +31,8 @@ import (
 const (
 	defaultEntryChannelSize int = 1024
 	minServiceLiveTime          = 2 * time.Second
+	shutdownGrace               = 15 * time.Second //then cancel writes stuck on a dead indexer
+	stopWaitHint                = 45000            //ms the SCM should allow for StopPending
 )
 
 var (
@@ -58,6 +61,8 @@ type mainService struct {
 	cacheSize   int
 	cacheMode   string
 	lmt         int64
+	closeOnce   sync.Once
+	closeErr    error
 }
 
 func NewService(cfg *cfgType) (*mainService, error) {
@@ -84,6 +89,8 @@ func NewService(cfg *cfgType) (*mainService, error) {
 	}
 	//pass in the ingest muxer to the file watcher so it can throw info and errors down the muxer chan
 	wtchr.SetMaxFilesWatched(cfg.Max_Files_Watched)
+	wtchr.SetCloseInactive(cfg.closeInactive)
+	wtchr.SetNewFileDelay(cfg.newFileDelay)
 
 	id, ok := cfg.IngesterUUID()
 	if !ok {
@@ -113,17 +120,40 @@ func NewService(cfg *cfgType) (*mainService, error) {
 	}, nil
 }
 
-func (m *mainService) Close() (err error) {
-	if err = m.shutdown(); err == nil {
-		infoout("%s stopped", serviceName)
+// Close is safe to call more than once, Execute closes before returning and main closes again
+func (m *mainService) Close() error {
+	m.closeOnce.Do(func() {
+		if m.closeErr = m.shutdown(); m.closeErr == nil {
+			infoout("%s stopped", serviceName)
+		}
+	})
+	return m.closeErr
+}
+
+// closeBeforeCancel saves state and flushes followers while their context is still live,
+// so the SCM doesn't report us stopped (and start a new instance) until state is on disk
+func (m *mainService) closeBeforeCancel(cancel context.CancelFunc) {
+	done := make(chan struct{})
+	go func() {
+		m.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(shutdownGrace):
+		errorout("shutdown still running after %v, cancelling pending writes", shutdownGrace)
+		cancel()
+		<-done
 	}
-	return
+	cancel()
 }
 
 func (m *mainService) shutdown() error {
 	var rerr error
 	if err := m.wtchr.Close(); err != nil {
-		return err
+		//keep going like the linux ingester, so buffered entries still reach the indexer
+		rerr = fmt.Errorf("Failed to close the file watcher: %v", err)
+		errorout("%s", rerr)
 	}
 	if m.igst != nil {
 		for _, v := range m.procs {
@@ -177,10 +207,19 @@ loop:
 			//its in the example from official golang libs
 			changes <- c.CurrentStatus
 			changes <- c.CurrentStatus
-		case svc.Stop, svc.Shutdown:
-			//shutdown the watchers to get the consumer routine to exit
+		case svc.Shutdown:
+			//the OS kills services a few seconds into a shutdown, so save state now; lines not sent yet are
+			//read again on boot
+			infoout("%s stopping for system shutdown", serviceName)
+			changes <- svc.Status{State: svc.StopPending, WaitHint: stopWaitHint}
 			cancel()
-			break loop
+			m.Close()
+			return
+		case svc.Stop:
+			infoout("%s stopping", serviceName)
+			changes <- svc.Status{State: svc.StopPending, WaitHint: stopWaitHint}
+			m.closeBeforeCancel(cancel)
+			return
 		default:
 			errorout("Got invalid control request #%d", c)
 			break loop

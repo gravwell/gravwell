@@ -36,6 +36,9 @@ type fakeListing struct {
 
 func (f *fakeListing) list(opts types.QueryOptions) (types.MacroListResponse, error) {
 	f.calls = append(f.calls, opts)
+	if opts.OrderDirection == "" {
+		opts.OrderDirection = types.QueryOptionsDefaultOrderDirection
+	}
 	if len(f.calls) > maxFakeCalls {
 		return types.MacroListResponse{}, errRunaway
 	} else if err := opts.Validate(); err != nil {

@@ -4,6 +4,7 @@ package kits_test
 
 import (
 	"encoding/csv"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,7 +121,7 @@ func TestBuildAndUpload(t *testing.T) {
 	t.Run("identify the kit build request", func(t *testing.T) {
 		var sbOut, sbErr strings.Builder
 		require.Zero(t,
-			tree.Execute(append(meta, "kits", "build-requests", "--csv", "--columns=KitID,Name,Readme,KitVersion,Macros,Resources,Extractors"),
+			tree.Execute(append(meta, "kits", "build-requests", "--csv", "--limit=0", "--columns=KitID,Name,Readme,KitVersion,Macros,Resources,Extractors"),
 				tree.ExecuteOptions{
 					Stdout: &sbOut,
 					Stderr: &sbErr,
@@ -133,15 +134,22 @@ func TestBuildAndUpload(t *testing.T) {
 		rows, err := rdr.ReadAll()
 		require.Nil(t, err)
 		// find our request
+		var found bool
 		for _, row := range rows {
 			if row[0] == kitID && row[1] == kitName && row[2] == kitReadme && row[3] == kitVersion {
 				t.Log("located build request: ", row)
-				// test that all assigned resources are there
-				assert.Equal(t, macroID, strings.Trim(row[4], "[]"))
-				assert.ElementsMatch(t, resourceIDs, strings.Split(strings.Trim(row[5], "[]"), " "))
-				assert.Equal(t, extractorID, strings.Trim(row[6], "[]"))
+				found = true
+				// test that all assigned resources are there; list cells hold slices as JSON arrays
+				var macros, resources, extractors []string
+				require.NoError(t, json.Unmarshal([]byte(row[4]), &macros))
+				require.NoError(t, json.Unmarshal([]byte(row[5]), &resources))
+				require.NoError(t, json.Unmarshal([]byte(row[6]), &extractors))
+				assert.Equal(t, []string{macroID}, macros)
+				assert.ElementsMatch(t, resourceIDs, resources)
+				assert.Equal(t, []string{extractorID}, extractors)
 			}
 		}
+		require.True(t, found, "build request for %s not found in:\n%s", kitID, sbOut.String())
 	})
 }
 

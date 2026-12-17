@@ -59,6 +59,7 @@ type EvtxReader struct {
 	off      uint64
 	buff     []byte
 	bb       *bytes.Buffer
+	closed   bool
 }
 
 func NewEvtxReader(cfg ReaderConfig) (evr *EvtxReader, err error) {
@@ -137,6 +138,10 @@ func (evr *EvtxReader) Index() int64 {
 }
 
 func (evr *EvtxReader) Close() error {
+	if evr.closed {
+		return nil //the routine closes on a Remove or read error, and Close follows
+	}
+	evr.closed = true
 	if err := wineventlog.Close(evr.hnd); err != nil {
 		wineventlog.Close(evr.bookmark)
 		evr.Fin.Close()
