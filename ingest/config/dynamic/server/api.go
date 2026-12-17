@@ -205,8 +205,8 @@ func (a *API) ForgetIngester(id uuid.UUID) error {
 		return errors.New("this store serves the protocol only, it cannot forget an ingester")
 	}
 	// the lock is held across the check and the forget, so an ingester cannot connect
-	// and register in between and have that registration deleted while it is live, see
-	// claim
+	// and register in between and have that registration deleted while it is live, and a
+	// write already under way finishes first, see hold
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
 	if _, ok := a.ingesters[id]; ok {
@@ -238,8 +238,6 @@ func (a *API) registerKinds(ctx context.Context, params json.RawMessage) (any, e
 	id, ok := sessionID(ctx)
 	if !ok {
 		return nil, fmt.Errorf("no session identity")
-	} else if err := a.claim(ctx); err != nil {
-		return nil, err
 	}
 	var req dynamic.RegisterKindsRequest
 	if err := json.Unmarshal(params, &req); err != nil {
@@ -253,7 +251,13 @@ func (a *API) registerKinds(ctx context.Context, params json.RawMessage) (any, e
 	if sess, ok := rpc.SessionFrom(ctx); ok {
 		class = sess.Class()
 	}
-	if err := a.store.ReplaceKinds(id, class, req.Kinds); err != nil {
+	release, err := a.hold(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = a.store.ReplaceKinds(id, class, req.Kinds)
+	release()
+	if err != nil {
 		return nil, err
 	}
 	a.lgr.Info("registered kinds",
@@ -339,8 +343,6 @@ func (a *API) reportStatus(ctx context.Context, params json.RawMessage) (any, er
 	id, ok := sessionID(ctx)
 	if !ok {
 		return nil, fmt.Errorf("no session identity")
-	} else if err := a.claim(ctx); err != nil {
-		return nil, err
 	}
 	var req dynamic.ReportStatusRequest
 	if len(params) > 0 {
@@ -348,7 +350,13 @@ func (a *API) reportStatus(ctx context.Context, params json.RawMessage) (any, er
 			return nil, fmt.Errorf("bad status report %w", err)
 		}
 	}
-	if err := a.store.ReplaceStatuses(id, req.Statuses); err != nil {
+	release, err := a.hold(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = a.store.ReplaceStatuses(id, req.Statuses)
+	release()
+	if err != nil {
 		return nil, err
 	}
 	var bad int
@@ -491,8 +499,9 @@ func (a *API) targeted(s *rpc.Session, rd dynamic.RunnerDefinition) pushAction {
 // tracked yet is tracked here: OnSession runs alongside a session's first calls rather
 // than before them, and an untracked session registering kinds is what ForgetIngester
 // would otherwise race, finding nobody connected and deleting the registration that
-// session had just written.  Tracking under the lock ForgetIngester holds is what closes
-// that.
+// session had just written.  Tracking under the lock ForgetIngester holds closes that for
+// a session that has not been tracked yet; hold closes it for a write still running when
+// the session ends.
 func (a *API) claim(ctx context.Context) error {
 	s, ok := rpc.SessionFrom(ctx)
 	if !ok {
@@ -510,6 +519,33 @@ func (a *API) claim(ctx context.Context) error {
 		}()
 	}
 	return nil
+}
+
+// hold is claim for a handler about to write to the store on the session's behalf.  It
+// returns holding the read side of the lock that ForgetIngester and track take for
+// writing, and the caller writes and then calls release.
+//
+// claim alone only says the session was current when it was checked.  A write that is
+// still running when the session drops, or when a newer session for the same UUID
+// replaces it, would otherwise land afterwards: a forgotten ingester would come back
+// registered, and a superseded session would overwrite its replacement.  Held across the
+// write, neither can happen in between, and once either has happened the check here
+// refuses.  Nothing called while holding it may take a.mtx again.
+func (a *API) hold(ctx context.Context) (release func(), err error) {
+	if err = a.claim(ctx); err != nil {
+		return nil, err
+	}
+	s, ok := rpc.SessionFrom(ctx)
+	if !ok {
+		return func() {}, nil
+	}
+	a.mtx.RLock()
+	if a.ingesters[s.ID()] != s {
+		// dropped or replaced between the claim and here
+		a.mtx.RUnlock()
+		return nil, errSuperseded
+	}
+	return a.mtx.RUnlock, nil
 }
 
 // errSuperseded refuses a call from a session a newer one for the same UUID replaced.
