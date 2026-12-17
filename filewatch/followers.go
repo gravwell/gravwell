@@ -136,11 +136,9 @@ func NewFollower(cfg FollowerConfig) (*follower, error) {
 		poke:     make(chan struct{}, 1),
 		lh:       cfg.Handler,
 		state:    cfg.State,
-		FileName: FileName{
-			FilePath: cfg.FilePath,
-			BaseName: cfg.BaseName,
-		},
-		lastAct: time.Now(),
+		FilePath: cfg.FilePath,
+		BaseName: cfg.BaseName,
+		lastAct:  time.Now(),
 	}, nil
 }
 
