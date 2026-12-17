@@ -292,3 +292,22 @@ func TestPollingConfig_PendingOrInterval(t *testing.T) {
 		}
 	})
 }
+
+// TestValidatePolling covers the MinInterval floor on the shared polling settings.
+func TestValidatePolling(t *testing.T) {
+	for name, tc := range map[string]struct {
+		p  PollingConfig
+		ok bool
+	}{
+		`defaults`:                  {PollingConfig{Lookback: 24, Requests_Per_Minute: 60, Request_Interval: 300}, true},
+		`one request a millisecond`: {PollingConfig{Requests_Per_Minute: 60000, Request_Interval: 1}, true},
+		`faster than a millisecond`: {PollingConfig{Requests_Per_Minute: 60001, Request_Interval: 1}, false},
+		`negative rate`:             {PollingConfig{Requests_Per_Minute: -1, Request_Interval: 1}, false},
+		`negative interval`:         {PollingConfig{Requests_Per_Minute: 60, Request_Interval: -1}, false},
+		`negative lookback`:         {PollingConfig{Lookback: -1, Requests_Per_Minute: 60, Request_Interval: 1}, false},
+	} {
+		if err := tc.p.ValidatePolling(); (err == nil) != tc.ok {
+			t.Errorf("%s: err=%v, want ok=%v", name, err, tc.ok)
+		}
+	}
+}
