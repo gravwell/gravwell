@@ -12,6 +12,7 @@
 package dynamic
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/url"
@@ -57,6 +58,23 @@ type Config struct {
 	//e.g. "30s" or "5m".  Empty takes the default.  A webserver that pushes a change
 	//reaches us sooner, this is the floor rather than the only path.
 	Poll_Interval string
+
+	//OPTIONAL skip verification of the webserver's TLS certificate on https:// and wss://
+	//endpoints, for a webserver with a self signed certificate or one from a CA this host
+	//does not trust.  The connection is still encrypted and the Auth-Token handshake still
+	//authenticates the webserver, but anyone able to sit in the path can now terminate the
+	//TLS and collect a handshake to grind against the token offline.  Prefer installing
+	//the CA; this is for when that is not possible.
+	Insecure_Skip_TLS_Verify bool
+}
+
+// tlsConfig is what the dialer uses on an https:// endpoint.  nil takes the defaults,
+// which verify the certificate against the system roots.
+func (c Config) tlsConfig() *tls.Config {
+	if !c.Insecure_Skip_TLS_Verify {
+		return nil
+	}
+	return &tls.Config{InsecureSkipVerify: true}
 }
 
 // DefaultPollInterval is how often a connected ingester asks for its configuration when
@@ -175,7 +193,7 @@ func (c *Config) Verify() (err error) {
 // configuration and no complaint about the half filled in section meant to turn it on.
 func (c Config) Enabled() bool {
 	if len(c.Webserver) == 0 && c.Auth_Token == `` && c.Storage == `` &&
-		c.Class == `` && c.Poll_Interval == `` {
+		c.Class == `` && c.Poll_Interval == `` && !c.Insecure_Skip_TLS_Verify {
 		return false
 	}
 	return true // SOMETHING was enabled, so run validate
