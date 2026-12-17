@@ -12,6 +12,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"sort"
@@ -210,5 +212,116 @@ func TestIngesterStateCopyIndependence(t *testing.T) {
 	var empty IngesterState
 	if ecp := empty.Copy(); ecp.Tags != nil || ecp.IP != nil {
 		t.Fatalf("Copy invented tags/IP: %v %v", ecp.Tags, ecp.IP)
+	}
+}
+
+func TestAuthChallengeTooManyIterations(t *testing.T) {
+	hsh, err := GenAuthHash(pwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iter := range []uint16{maxChallengeIterations + 1, 0xffff} {
+		chal, err := NewChallenge(hsh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chal.Iterate = iter
+		if _, err := GenerateResponse(hsh, chal); !errors.Is(err, ErrInvalidIterationOnChallenge) {
+			t.Fatalf("GenerateResponse with %d iterations: expected %v, got %v", iter, ErrInvalidIterationOnChallenge, err)
+		}
+	}
+}
+
+func TestAuthChallengeIterationBounds(t *testing.T) {
+	hsh, err := GenAuthHash(pwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// both ends of the allowed range must still work
+	for _, iter := range []uint16{minChallengeIterations, maxChallengeIterations} {
+		chal, err := NewChallenge(hsh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chal.Iterate = iter
+		resp, err := GenerateResponse(hsh, chal)
+		if err != nil {
+			t.Fatalf("GenerateResponse with %d iterations: %v", iter, err)
+		}
+		if err := VerifyResponse(hsh, chal, *resp); err != nil {
+			t.Fatalf("VerifyResponse with %d iterations: %v", iter, err)
+		}
+	}
+	// every challenge we generate must be one our own clients will answer
+	for i := 0; i < 1000; i++ {
+		chal, err := NewChallenge(hsh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if chal.Iterate < minChallengeIterations || chal.Iterate > maxChallengeIterations {
+			t.Fatalf("NewChallenge generated out of range iteration count %d", chal.Iterate)
+		}
+	}
+}
+
+func TestVerifyResponseTooFewIterations(t *testing.T) {
+	hsh, err := GenAuthHash(pwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chal, err := NewChallenge(hsh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chal.Iterate = minChallengeIterations - 1
+	if err := VerifyResponse(hsh, chal, ChallengeResponse{Version: chal.Version}); !errors.Is(err, ErrInvalidIterationOnChallenge) {
+		t.Fatalf("VerifyResponse with %d iterations: expected %v, got %v", chal.Iterate, ErrInvalidIterationOnChallenge, err)
+	}
+}
+
+func TestAuthChallengeTooFewIterations(t *testing.T) {
+	hsh, err := GenAuthHash(pwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iter := range []uint16{0, 1, minChallengeIterations / 2, minChallengeIterations - 1} {
+		chal, err := NewChallenge(hsh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chal.Iterate = iter
+
+		// client should refuse to generate a response
+		if resp, err := GenerateResponse(hsh, chal); !errors.Is(err, ErrInvalidIterationOnChallenge) {
+			t.Fatalf("GenerateResponse with %d iterations: expected %v, got %v", iter, ErrInvalidIterationOnChallenge, err)
+		} else if resp != nil && resp.Response != ([32]byte{}) {
+			t.Fatalf("GenerateResponse with %d iterations produced a response", iter)
+		}
+
+		// drive the client side of the handshake against a server that sends the weak challenge
+		cli, srv := net.Pipe()
+		srvErr := make(chan error, 1)
+		go func() {
+			defer srv.Close()
+			if err := chal.Write(srv); err != nil {
+				srvErr <- err
+				return
+			}
+			// the client must hang up without sending a challenge response
+			var cr ChallengeResponse
+			if err := cr.Read(srv); err == nil {
+				srvErr <- fmt.Errorf("client sent a challenge response to a %d iteration challenge", iter)
+				return
+			}
+			srvErr <- nil
+		}()
+		_, _, err = authenticate(cli, ``, hsh, []string{`test`})
+		cli.Close()
+		if !errors.Is(err, ErrInvalidIterationOnChallenge) {
+			t.Fatalf("authenticate with %d iterations: expected %v, got %v", iter, ErrInvalidIterationOnChallenge, err)
+		}
+		if err := <-srvErr; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
