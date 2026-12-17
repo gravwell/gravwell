@@ -21,6 +21,30 @@ type Dashboard struct {
 	Timeframe   Timeframe
 }
 
+// DashboardCreate is the type used to request the creation of a new Dashboard.
+type DashboardCreate struct {
+	CommonFieldsCreate
+	Grid        DashboardGrid
+	LinkZooming bool
+	LiveUpdate  DashboardLiveUpdateSettings
+	Searches    map[string]DashboardSearchable
+	Tiles       map[string]DashboardTile
+	Timeframe   Timeframe
+}
+
+// ToCreate converts d into a DashboardCreate with every creatable field set.
+func (d Dashboard) ToCreate() DashboardCreate {
+	return DashboardCreate{
+		CommonFieldsCreate: d.CommonFields.ToCreate(),
+		Grid:               d.Grid,
+		LinkZooming:        d.LinkZooming,
+		LiveUpdate:         d.LiveUpdate,
+		Searches:           d.Searches,
+		Tiles:              d.Tiles,
+		Timeframe:          d.Timeframe,
+	}
+}
+
 // DashboardLiveUpdateSettings describes Live Update behavior for a Dashboard.
 type DashboardLiveUpdateSettings struct {
 	Enabled bool
