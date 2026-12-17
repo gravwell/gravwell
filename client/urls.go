@@ -151,7 +151,7 @@ const (
 	KIT_BUILD_REQUESTS_ID_URL             = `/api/kit-build-requests/%s`
 	AUTO_EXTRACTORS_URL                   = `/api/auto-extractors`
 	LIST_AUTO_EXTRACTORS_URL              = `/api/list/auto-extractors`
-	AUTO_EXTRACTORS_UPLOAD_URL            = `/api/auto-extractors/upload`
+	AUTO_EXTRACTORS_IMPORT_URL            = `/api/import/auto-extractors`
 	VALIDATE_AUTO_EXTRACTOR_URL           = `/api/validate/auto-extractor`
 	AUTO_EXTRACTORS_ID_URL                = `/api/auto-extractors/%s`
 	RESOLVE_AUTO_EXTRACTOR_URL            = `/api/resolve/auto-extractor`
@@ -515,8 +515,8 @@ func autoExtractorsUrl() string {
 	return AUTO_EXTRACTORS_URL
 }
 
-func autoExtractorsUploadUrl() string {
-	return AUTO_EXTRACTORS_UPLOAD_URL
+func autoExtractorsImportUrl() string {
+	return AUTO_EXTRACTORS_IMPORT_URL
 }
 
 func validateAutoExtractorUrl() string {
