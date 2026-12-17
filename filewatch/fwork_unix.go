@@ -14,6 +14,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func getFileId(f *os.File) (id FileId, err error) {
@@ -72,3 +74,15 @@ func deleteCheckTicker() (<-chan time.Time, func()) { return nil, func() {} }
 // enterRead and leaveRead bracket a read; nothing closes a busy follower elsewhere
 func (f *follower) enterRead() bool { return true }
 func (f *follower) leaveRead()      {}
+
+// closeWatcher is Close; the inotify backend's close signal can't be lost
+func closeWatcher(w *fsnotify.Watcher) error { return w.Close() }
+
+// followerTick is how often a follower reads without an event; its own watcher reports writes
+var followerTick = tickInterval
+
+// tickChecksTruncation is false: the follower's own watcher reports the write after a truncation
+const tickChecksTruncation = false
+
+// newFollowerWatcher gives each follower its own inotify watch on its file
+func newFollowerWatcher() (*fsnotify.Watcher, error) { return fsnotify.NewWatcher() }
