@@ -157,3 +157,22 @@ func TestNormalizeKind(t *testing.T) {
 		t.Error("normalizing mutated the caller's definition")
 	}
 }
+
+// TestMergeStatusesOneRowPerRunner covers a report naming one runner twice.  A backend
+// keyed on (runner, ingester) would be handed two rows for one key; the last one wins.
+func TestMergeStatusesOneRowPerRunner(t *testing.T) {
+	ing, runner := uuid.New(), uuid.New()
+	out := MergeStatuses(nil, []dynamic.RunnerStatus{
+		{UUID: runner, Kind: `k`, Name: `n`, Error: `first`},
+		{UUID: uuid.New(), Kind: `k`, Name: `other`},
+		{UUID: runner, Kind: `k`, Name: `n`, Error: `second`},
+	}, ing, time.Now())
+	if len(out) != 2 {
+		t.Fatalf("got %d rows, want 2: %+v", len(out), out)
+	}
+	for _, row := range out {
+		if row.Runner == runner && row.Error != `second` {
+			t.Errorf("the repeated runner kept %q, want the last report", row.Error)
+		}
+	}
+}

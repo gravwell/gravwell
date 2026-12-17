@@ -17,8 +17,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"strings"
 	"slices"
+	"strings"
 
 	"github.com/gravwell/gravwell/v4/hosted"
 )
@@ -55,7 +55,11 @@ type Config struct {
 	Page_Size     int
 	Sections      []string
 
-	Insecure_Skip_TLS_Verify bool
+	// Insecure_Skip_TLS_Verify was never honored: the client has always verified the
+	// host's certificate.  It is kept so a config file that names it still parses, but
+	// setting it is refused rather than silently ignored, and it is not offered to the
+	// dynamic configuration system at all.
+	Insecure_Skip_TLS_Verify bool `dynamic:"local"`
 }
 
 var _ hosted.Config = (*Config)(nil) // compile time interface check
@@ -118,6 +122,12 @@ func (c *Config) Verify() error {
 	}
 
 	c.PollingConfig.ApplyDefaults(defaultLookback, defaultRequestsPerMinute, defaultInterval)
+	if err := c.PollingConfig.ValidatePolling(); err != nil {
+		return err
+	}
+	if c.Insecure_Skip_TLS_Verify {
+		return errors.New("Insecure-Skip-TLS-Verify is not supported, the Jamf host's certificate is always verified")
+	}
 
 	if err := c.BaseConfig.Verify(); err != nil {
 		return err
@@ -162,7 +172,7 @@ func (c *Config) tagForSection(section string) string {
 		return c.Tag_Name
 	}
 	prefix := cmp.Or(c.Tag_Prefix, defaultTagPrefix)
-	return prefix + "-" + strings.Replace(strings.ToLower(section),"_","-",-1)
+	return prefix + "-" + strings.Replace(strings.ToLower(section), "_", "-", -1)
 }
 
 // Tags returns every tag this plugin instance can write to, one per
@@ -175,3 +185,9 @@ func (c *Config) Tags() []string {
 	return tags
 }
 
+// Singleton implements plugins.SingletonConfig: each configuration of this kind is
+// delivered to exactly one ingester.  This plugin polls an API with a cursor, so the same
+// configuration running on two ingesters would ingest every event twice.
+func (c *Config) Singleton() bool { return true }
+
+var _ interface{ Singleton() bool } = (*Config)(nil) // compile time interface check
