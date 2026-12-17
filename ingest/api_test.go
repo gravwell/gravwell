@@ -253,7 +253,7 @@ func TestAuthChallengeIterationBounds(t *testing.T) {
 		}
 	}
 	// every challenge we generate must be one our own clients will answer
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		chal, err := NewChallenge(hsh)
 		if err != nil {
 			t.Fatal(err)
