@@ -13,6 +13,7 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -418,7 +419,8 @@ func parseFetchSize(v string) (s int32, err error) {
 	}
 	if n < 0 {
 		err = errors.New("size cannot be negative")
-	} else if n > int64(sarama.MaxResponseSize) {
+	} else if n > math.MaxInt32 || n > int64(sarama.MaxResponseSize) {
+		// sarama.MaxResponseSize is a variable, so the math.MaxInt32 check keeps the int32 conversion visibly safe
 		err = fmt.Errorf("size cannot exceed the maximum Kafka response size of %d bytes", sarama.MaxResponseSize)
 	} else {
 		s = int32(n)
