@@ -174,6 +174,31 @@ func (cf *CommonFields) AllGIDs() []int32 {
 	return gids
 }
 
+// CommonFieldsCreate is the base type used to request the creation of an asset.
+// It contains only fields that can be set on creation.
+type CommonFieldsCreate struct {
+	ID          string // the server will generate one if empty
+	Name        string
+	Description string
+	Labels      []string
+	OwnerID     int32 // defaults to caller
+	Readers     ACL
+	Writers     ACL
+}
+
+// ToCreate converts cf into a CommonFieldsCreate with every creatable field set.
+func (cf CommonFields) ToCreate() CommonFieldsCreate {
+	return CommonFieldsCreate{
+		ID:          cf.ID,
+		Name:        cf.Name,
+		Description: cf.Description,
+		Labels:      cf.Labels,
+		OwnerID:     cf.OwnerID,
+		Readers:     cf.Readers,
+		Writers:     cf.Writers,
+	}
+}
+
 // CommonFieldsPatch is the base type used to request updates to existing assets.
 // It contains only fields that can be updated.
 type CommonFieldsPatch struct {
