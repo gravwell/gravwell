@@ -111,7 +111,10 @@ func clone() action.Pair {
 					}
 					continue
 				}
-				new, err := connection.Client.CreateDashboard(cur)
+				dc := cur.ToCreate()
+				// let the server assign a fresh ID and make the caller the owner of the copy
+				dc.ID, dc.OwnerID = "", 0
+				new, err := connection.Client.CreateDashboard(dc)
 				if err != nil {
 					results[i] = scaffold.Result{
 						Output:  fmt.Sprintf("failed to clone dashboard %s: %v", id, err),
