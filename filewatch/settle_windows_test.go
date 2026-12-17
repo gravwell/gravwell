@@ -396,7 +396,7 @@ func TestFollowerSurvivesWatchOverflowWhileBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond) //blocked on the first line
-	for round := 0; round < 3; round++ {
+	for round := range 3 {
 		for i := range 20000 {
 			x := filepath.Join(dir, fmt.Sprintf("churn-%d.tmp", i%500))
 			if err := os.WriteFile(x, nil, 0640); err == nil {
