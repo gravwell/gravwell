@@ -80,7 +80,7 @@ func TestListTags(t *testing.T) {
 	srv := &tagServer{tags: tagNames(5)}
 	c := newTestClient(t, srv.mux(t))
 
-	opts := types.QueryOptions{Limit: 2, Search: "tag", OrderBy: "Name", OrderDirection: "DESC"}
+	opts := types.QueryOptions{Limit: 2, Search: "tag", OrderBy: "Name", OrderDirection: "desc"}
 	resp, err := c.ListTags(opts)
 	if err != nil {
 		t.Fatal(err)
