@@ -192,8 +192,8 @@ type DashboardTileVisualizerOptions struct {
 type DashboardTileConfig struct {
 	Height float64
 	Width  float64
-	X      float64 `json:",omitempty"`
-	Y      float64 `json:",omitempty"`
+	X      float64
+	Y      float64
 }
 
 // DashboardPatch is the type used to request an update to an existing Dashboard.
