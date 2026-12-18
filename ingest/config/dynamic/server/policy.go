@@ -43,6 +43,7 @@ func MergeStatuses(existing []StatusRow, incoming []dynamic.RunnerStatus,
 		prior[row.Runner] = row
 	}
 	out := make([]StatusRow, 0, len(incoming))
+	seen := make(map[uuid.UUID]int, len(incoming))
 	for _, rs := range incoming {
 		if rs.UUID == uuid.Nil() {
 			continue
@@ -59,6 +60,13 @@ func MergeStatuses(existing []StatusRow, incoming []dynamic.RunnerStatus,
 		if was, ok := prior[rs.UUID]; ok && was.Error == rs.Error {
 			row.Since = was.Since // same state as last time, the clock keeps running
 		}
+		// one row per runner: a report that names a runner twice keeps the last, rather
+		// than handing a backend keyed on (runner, ingester) two rows for one key
+		if i, dup := seen[rs.UUID]; dup {
+			out[i] = row
+			continue
+		}
+		seen[rs.UUID] = len(out)
 		out = append(out, row)
 	}
 	return out

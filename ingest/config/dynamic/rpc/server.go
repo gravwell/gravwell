@@ -147,6 +147,13 @@ func NewServer(cfg ServerConfig) (s *Server, err error) {
 
 // ServeHTTP upgrades the request and runs a session on it.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// the upgrade takes over the connection, which only an HTTP/1.1 response writer can
+	// hand over.  An HTTP/2 request, or one through middleware that wraps the writer
+	// without passing that through, would otherwise panic inside the websocket library.
+	if _, ok := w.(http.Hijacker); !ok {
+		http.Error(w, `the dynamic configuration route needs an HTTP/1.1 websocket upgrade`, http.StatusHTTPVersionNotSupported)
+		return
+	}
 	// throttle before the upgrade.  Once this is a websocket there is no status code
 	// left to send, so a client that reconnects too fast has to be turned away here,
 	// while it is still an ordinary HTTP request.
@@ -184,14 +191,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // handle owns one connection from upgrade to teardown.
 func (s *Server) handle(conn *websocket.Conn) {
 	defer conn.Close()
-	conn.MaxPayloadBytes = s.cfg.MaxPayloadBytes
+	// a small limit until the peer has authenticated, see handshakeMaxPayload
+	conn.MaxPayloadBytes = min(handshakeMaxPayload, s.cfg.MaxPayloadBytes)
 
 	var remote string
 	if r := conn.Request(); r != nil {
 		remote = r.RemoteAddr
 	}
 
-	hello, err := s.authenticate(conn)
+	hello, keys, err := s.authenticate(conn)
 	if err != nil {
 		// log at warn, a failed handshake is routine noise on an exposed port, but it is
 		// the only record of someone trying
@@ -199,10 +207,11 @@ func (s *Server) handle(conn *websocket.Conn) {
 			log.KV("remote", remote), log.KVErr(err))
 		return
 	}
+	conn.MaxPayloadBytes = s.cfg.MaxPayloadBytes
 	s.lgr.Info("dynamic rpc client authenticated",
 		log.KV("remote", remote), log.KV("id", hello.ID), log.KV("class", hello.Class))
 
-	sess := newSession(conn, s.cfg.Handlers, s.lgr, hello.ID, hello.Class,
+	sess := newSession(conn, s.cfg.Handlers, s.lgr, hello.ID, hello.Class, keys,
 		s.cfg.MaxInflight, s.cfg.IdleTimeout)
 	if s.cfg.OnSession != nil {
 		go s.cfg.OnSession(sess)
@@ -219,7 +228,7 @@ func (s *Server) handle(conn *websocket.Conn) {
 // just by connecting, which is the accepted tradeoff: it keeps a client that has been
 // pointed at an impostor from ever handing over a proof of its own, and the client is the
 // side that accepts configuration from whatever it is talking to.
-func (s *Server) authenticate(conn *websocket.Conn) (hello clientHello, err error) {
+func (s *Server) authenticate(conn *websocket.Conn) (hello clientHello, keys sessionKeys, err error) {
 	// one deadline covers the whole exchange, so a peer cannot stall between steps
 	if err = conn.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout)); err != nil {
 		return
@@ -263,7 +272,11 @@ func (s *Server) authenticate(conn *websocket.Conn) (hello clientHello, err erro
 		err = ErrAuthFailed
 		return
 	}
-	err = websocket.JSON.Send(conn, authResult{OK: true})
+	err = websocket.JSON.Send(conn, authResult{
+		OK:    true,
+		Proof: proof(s.cfg.Token, resultProofLabel, hello.Nonce, snonce, hello.ID, hello.Class),
+	})
+	keys = deriveKeys(s.cfg.Token, hello.Nonce, snonce, hello.ID, hello.Class, false)
 	return
 }
 
