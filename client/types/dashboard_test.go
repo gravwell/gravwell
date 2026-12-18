@@ -9,6 +9,9 @@
 package types
 
 import (
+	"encoding/json/v2"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -51,5 +54,47 @@ func checkErr(t *testing.T, err error, want string) {
 	}
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("want error containing %q, got %v", want, err)
+	}
+}
+
+func TestDashboardTileCreate(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		wantErr   error
+		wantStats string // the tile's Stats as a response sends it
+	}{
+		{"no stats", `{"Name":"a"}`, nil, `null`},
+		{"stats without bins", `{"Stats":{"Operations":[{"Operation":"count"}]}}`, nil,
+			`{"Operations":[{"Operation":"count"}],"Over":null}`},
+		{"stats with bins", `{"Stats":{"Operations":[{"Operation":"count"}],"Over":{"Count":5}}}`, nil,
+			`{"Operations":[{"Operation":"count"}],"Over":{"Count":5}}`},
+		{"empty operations", `{"Stats":{"Operations":[]}}`, ErrResultsRequestStatsNeedsOperation, ""},
+		{"operations left out", `{"Stats":{}}`, ErrResultsRequestStatsNeedsOperation, ""},
+		{"zero bins", `{"Stats":{"Operations":[{"Operation":"count"}],"Over":{"Count":0}}}`,
+			ErrResultsRequestStatsOverCountLow, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var c DashboardTileCreate
+			err := json.Unmarshal([]byte(tt.body), &c)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("unmarshal error = %v, want %v", err, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			tile := c.ToTile()
+			got, err := json.Marshal(tile.Stats)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.wantStats {
+				t.Errorf("Stats = %s, want %s", got, tt.wantStats)
+			}
+			if back := tile.ToCreate(); !reflect.DeepEqual(back, c) {
+				t.Errorf("ToCreate = %+v, want the create that was sent, %+v", back, c)
+			}
+		})
 	}
 }
