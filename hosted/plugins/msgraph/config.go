@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/gravwell/gravwell/v4/hosted"
 )
@@ -114,6 +115,8 @@ func (c *Config) Verify() error {
 	}
 	if c.Requests_Per_Minute < 0 {
 		errs = append(errs, ErrInvalidConfigValue{Field: "Requests-Per-Minute", Message: "cannot be negative"})
+	} else if limit := int(time.Minute / hosted.MinInterval); c.Requests_Per_Minute > limit {
+		errs = append(errs, ErrInvalidConfigValue{Field: "Requests-Per-Minute", Message: fmt.Sprintf("cannot be more than %d", limit)})
 	}
 	if c.Request_Interval < 0 {
 		errs = append(errs, ErrInvalidConfigValue{Field: "Request-Interval", Message: "cannot be negative"})
@@ -149,3 +152,10 @@ func (c *Config) Tags() []string {
 	}
 	return tags
 }
+
+// Singleton implements plugins.SingletonConfig: each configuration of this kind is
+// delivered to exactly one ingester.  This plugin polls an API with a cursor, so the same
+// configuration running on two ingesters would ingest every event twice.
+func (c *Config) Singleton() bool { return true }
+
+var _ interface{ Singleton() bool } = (*Config)(nil) // compile time interface check

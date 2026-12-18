@@ -373,3 +373,29 @@ func TestServerThrottlesIPv6ByPrefix(t *testing.T) {
 		t.Error(`an IPv4 client got a second attempt inside the window`)
 	}
 }
+
+// TestClientAddrStopsAtAnUnreadableHop covers a chain where a hop we trust wrote an entry
+// that is not an address.  Everything to its left came from further out and is no more
+// believable, so the walk stops there and keys on the hop that wrote it rather than on
+// whatever the client prepended.
+func TestClientAddrStopsAtAnUnreadableHop(t *testing.T) {
+	lgr := log.NewDiscardLogger()
+	pt := trustOrDie(t, `10.0.0.0/8`)
+	for _, tc := range []struct {
+		hdr, value, want string
+	}{
+		// the trusted proxy 10.0.0.5 could not identify its client and said so
+		{hdrXForwardedFor, `1.2.3.4, unknown, 10.0.0.5`, `10.0.0.5`},
+		{hdrXForwardedFor, `1.2.3.4, _hidden, 10.0.0.5`, `10.0.0.5`},
+		// the hop talking to us wrote it
+		{hdrXForwardedFor, `1.2.3.4, unknown`, `10.1.2.3`},
+		{hdrForwarded, `for=1.2.3.4, for=unknown, for=10.0.0.5`, `10.0.0.5`},
+		// an empty entry is not a hop at all
+		{hdrXForwardedFor, `203.0.113.9, , 10.0.0.5`, `203.0.113.9`},
+	} {
+		got := pt.clientAddr(req(`10.1.2.3:443`, map[string]string{tc.hdr: tc.value}), lgr)
+		if got != tc.want {
+			t.Errorf("%s %q keyed on %q, want %q", tc.hdr, tc.value, got, tc.want)
+		}
+	}
+}
