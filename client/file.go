@@ -194,7 +194,7 @@ func (c *Client) ListAllFiles(opts types.QueryOptions) (ret types.FileListRespon
 // name the copy "Copy of <original name>". The copy shares the original's
 // contents and records the original's ID as its ParentID.
 func (c *Client) CloneFile(id string, newName string) (types.File, error) {
-	return c.post[cloneRequest, types.File](filesIdCloneUrl(id), &cloneRequest{Name: newName})
+	return c.post[types.CloneRequest, types.File](filesIdCloneUrl(id), &types.CloneRequest{Name: newName})
 }
 
 // DeleteFile removes a file by ID by marking it deleted in the database.
