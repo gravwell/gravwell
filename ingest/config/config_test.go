@@ -9,8 +9,12 @@
 package config
 
 import (
+	"fmt"
 	"net"
+	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestParseSourceIP(t *testing.T) {
@@ -52,4 +56,66 @@ func TestParseSourceIntegter(t *testing.T) {
 			t.Fatal("bad source result", v.v, v.ipeq, b)
 		}
 	}
+}
+
+// gravwell/issues#3534: blank backend targets must not be dialed or count toward the target check.
+func TestVerifyDropsBlankTargets(t *testing.T) {
+	tests := []struct {
+		name    string
+		targets string
+		want    []string
+		wantErr error
+	}{
+		{
+			name: "blank cleartext beside encrypted",
+			targets: "Encrypted-Backend-Target=10.0.0.1\n" +
+				"Cleartext-Backend-Target= #example of adding a cleartext connection\n",
+			want: []string{"tls://10.0.0.1:4024"},
+		},
+		{
+			name: "blank entries of every type mixed with real ones",
+			targets: "Cleartext-Backend-Target=\"\"\nCleartext-Backend-Target=10.0.0.1\n" +
+				"Encrypted-Backend-Target=\"  \"\nPipe-Backend-Target=\nPipe-Backend-Target=/tmp/pipe\n",
+			want: []string{"tcp://10.0.0.1:4023", "pipe:///tmp/pipe"},
+		},
+		{
+			name: "only blank targets",
+			targets: "Cleartext-Backend-Target= #comment\nEncrypted-Backend-Target=\n" +
+				"Pipe-Backend-Target=\"\"\n",
+			wantErr: ErrNoConnections,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := fmt.Sprintf("[Global]\nIngest-Secret=secret\nLog-File=%s\n%s",
+				filepath.Join(t.TempDir(), "ingest.log"), tt.targets)
+			var v struct{ Global IngestConfig }
+			require.NoError(t, LoadConfigBytes(&v, []byte(b)))
+
+			err := v.Global.Verify()
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			conns, err := v.Global.Targets()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, conns)
+		})
+	}
+}
+
+// Targets skips blank entries even when Verify was not called.
+func TestTargetsSkipsBlank(t *testing.T) {
+	ic := IngestConfig{
+		Cleartext_Backend_Target: []string{"", "10.0.0.1"},
+		Encrypted_Backend_Target: []string{" "},
+	}
+	conns, err := ic.Targets()
+	require.NoError(t, err)
+	require.Equal(t, []string{"tcp://10.0.0.1:4023"}, conns)
+
+	ic = IngestConfig{Cleartext_Backend_Target: []string{""}}
+	_, err = ic.Targets()
+	require.ErrorIs(t, err, ErrNoConnections)
 }

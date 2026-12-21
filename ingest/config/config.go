@@ -220,6 +220,10 @@ func (ic *IngestConfig) Verify() error {
 			}
 		}
 	}
+	// a blank target (e.g. "Cleartext-Backend-Target= #comment") would be dialed as tcp://:4023, so drop it
+	ic.Cleartext_Backend_Target = dropBlankTargets(ic.Cleartext_Backend_Target)
+	ic.Encrypted_Backend_Target = dropBlankTargets(ic.Encrypted_Backend_Target)
+	ic.Pipe_Backend_Target = dropBlankTargets(ic.Pipe_Backend_Target)
 	//ensure there is at least one target
 	if (len(ic.Cleartext_Backend_Target) + len(ic.Encrypted_Backend_Target) + len(ic.Pipe_Backend_Target)) == 0 {
 		return ErrNoConnections
@@ -323,19 +327,29 @@ func (ic *IngestConfig) Verify() error {
 //	tcp://10.0.0.1:4023
 func (ic *IngestConfig) Targets() ([]string, error) {
 	var conns []string
-	for _, v := range ic.Cleartext_Backend_Target {
+	for _, v := range dropBlankTargets(ic.Cleartext_Backend_Target) {
 		conns = append(conns, "tcp://"+AppendDefaultPort(v, DefaultCleartextPort))
 	}
-	for _, v := range ic.Encrypted_Backend_Target {
+	for _, v := range dropBlankTargets(ic.Encrypted_Backend_Target) {
 		conns = append(conns, "tls://"+AppendDefaultPort(v, DefaultTLSPort))
 	}
-	for _, v := range ic.Pipe_Backend_Target {
+	for _, v := range dropBlankTargets(ic.Pipe_Backend_Target) {
 		conns = append(conns, "pipe://"+v)
 	}
 	if len(conns) == 0 {
 		return nil, ErrNoConnections
 	}
 	return conns, nil
+}
+
+// dropBlankTargets returns targets with empty and whitespace-only entries removed.
+func dropBlankTargets(targets []string) (r []string) {
+	for _, v := range targets {
+		if strings.TrimSpace(v) != `` {
+			r = append(r, v)
+		}
+	}
+	return
 }
 
 // InsecureSkipTLSVerification returns true if the Insecure-Skip-TLS-Verify
