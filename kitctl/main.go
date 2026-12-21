@@ -529,7 +529,7 @@ func packKit(args []string) {
 				log.Fatal(err)
 			}
 		case types.KitAssetLicense:
-			x, err := readLicense(wd, itm.Name)
+			x, err := readLicense(wd, itm.ID)
 			if err != nil {
 				log.Fatalf("Could not read license %v: %v", itm.Name, err)
 			}
