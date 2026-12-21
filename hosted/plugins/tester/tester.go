@@ -13,6 +13,7 @@ package tester
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/gravwell/gravwell/v4/hosted"
@@ -21,10 +22,13 @@ import (
 )
 
 const (
-	Tag                    string = `test`
-	Name                   string = `tester`
-	ID                     string = `tester.ingesters.gravwell.io`
-	Version                string = `1.0.0` // must be canonical version string with only major.minor.point
+	Tag     string = `test`
+	Name    string = `tester`
+	ID      string = `tester.ingesters.gravwell.io`
+	Version string = `1.0.0` // must be canonical version string with only major.minor.point
+	// Description is one sentence on what this ingester collects, shown next to its name
+	// wherever a kind is offered for configuration.
+	Description            string = `Generates synthetic entries at a fixed interval to verify that hosted ingestion works end to end.`
 	defaultIngesterUUIDStr string = "4f1c35f6-6af6-4103-8fdc-df2c63026f0d"
 )
 
@@ -49,8 +53,11 @@ func (c *Config) Verify() (err error) {
 	c.ApplyDefaultIngesterUUID(defaultIngesterUUIDStr)
 
 	if c.Interval != `` {
-		if _, err := time.ParseDuration(c.Interval); err != nil {
+		d, err := time.ParseDuration(c.Interval)
+		if err != nil {
 			return err
+		} else if d < hosted.MinInterval {
+			return fmt.Errorf("Interval %q is shorter than the minimum of %v", c.Interval, hosted.MinInterval)
 		}
 	}
 	if err := c.BaseConfig.Verify(); err != nil {
