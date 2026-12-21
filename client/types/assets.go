@@ -56,6 +56,9 @@ const (
 	QueryOptionsMaxVersion            = 2147483647
 	QueryOptionsMaxFilters            = 30
 	QueryOptionsMaxFilterValues       = 100
+	// maximum number of characters that may be in Search.
+	// SQLite caps at 50k bytes and we tag in two extra wildcard (hence the -2).
+	QueryOptionsMaxSearchLength = 49998
 )
 
 var ErrBadQueryOptionsLimit = fmt.Errorf("limit must be 0 < x <= %d", QueryOptionsMaxLimit)
@@ -63,6 +66,7 @@ var ErrBadOrderDirection = errors.New(`OrderDirection must be "asc" or "desc"`)
 var ErrBadQueryOptionsVersion = fmt.Errorf("version must be -1 <= x <= %d", QueryOptionsMaxVersion)
 var ErrTooManyFilters = fmt.Errorf("at most %d filters are allowed", QueryOptionsMaxFilters)
 var ErrTooManyFilterValues = fmt.Errorf("a filter can have at most %d values", QueryOptionsMaxFilterValues)
+var ErrBadQueryOptionsSearch = fmt.Errorf("search's length must be >= %d", QueryOptionsMaxSearchLength)
 
 // DefaultQueryOptions returns a QueryOptions with the default values as expected by the api spec.
 // An empty request against a list endpoint will default to these values.
@@ -91,6 +95,9 @@ func (qo QueryOptions) Validate() error {
 		if len(f.Values) > QueryOptionsMaxFilterValues {
 			return fmt.Errorf("%w, filter %q has %d", ErrTooManyFilterValues, f.Key, len(f.Values))
 		}
+	}
+	if len(qo.Search) > QueryOptionsMaxSearchLength {
+		return ErrBadQueryOptionsSearch
 	}
 	return nil
 }
