@@ -142,6 +142,19 @@ type SearchQueue struct {
 	MaxEnqueued int
 }
 
+// DittoShardState is how far ditto has copied one shard of one well to one target.
+type DittoShardState struct {
+	TargetName  string
+	WellName    string
+	ShardID     int64
+	Cold        bool
+	Offset      uint64     // bytes of the shard file copied to the target so far
+	LastChecked *time.Time // nil if ditto has never checked the shard
+}
+
+// DittoStats is ditto replication progress: indexer UUID --> target --> well --> shard states.
+type DittoStats map[string]map[string]map[string][]DittoShardState
+
 func (iwd *IndexerWellData) Sort() {
 	for i := range iwd.Wells {
 		iwd.Wells[i].sort()

@@ -118,10 +118,13 @@ const (
 )
 
 var (
-	ErrResultsRequestStatsOverInvalid = errors.New("only one of 'width' or 'count' may be specified, got both")
-	ErrResultsRequestStatsOverEmpty   = errors.New("'Over' needs one of 'Width' or 'Count'")
-	ErrResultsRequestStatsOperation   = errors.New("'Operation' must be one of count, sum, total, mean, stddev, variance, min, max, unique_count")
-	ErrResultsResponseInvalid         = errors.New("ResultsResponse has no variant set")
+	ErrResultsRequestStatsOverInvalid    = errors.New("only one of 'width' or 'count' may be specified, got both")
+	ErrResultsRequestStatsOverEmpty      = errors.New("'Over' needs one of 'Width' or 'Count'")
+	ErrResultsRequestStatsNeedsOperation = errors.New("Stats needs at least one operation")
+	ErrResultsRequestStatsOverWidthLow   = errors.New("'Width' must be greater than 0")
+	ErrResultsRequestStatsOverCountLow   = errors.New("'Count' must be greater than 0")
+	ErrResultsRequestStatsOperation      = errors.New("'Operation' must be one of count, sum, total, mean, stddev, variance, min, max, unique_count")
+	ErrResultsResponseInvalid            = errors.New("ResultsResponse has no variant set")
 )
 
 // TransformOperator names a stats operation.
@@ -676,8 +679,12 @@ var resultsRequestStatsOperations = []TransformOperator{
 	TransformOperatorUniqueCount,
 }
 
-// validate checks that every operation names one of resultsRequestStatsOperations.
+// validate checks that there is an operation and every one names one of
+// resultsRequestStatsOperations.
 func (rs ResultsRequestStats) validate() error {
+	if len(rs.Operations) == 0 {
+		return ErrResultsRequestStatsNeedsOperation
+	}
 	for i, o := range rs.Operations {
 		if !slices.Contains(resultsRequestStatsOperations, o.Operation) {
 			return fmt.Errorf("operation %d: %w, got %q", i, ErrResultsRequestStatsOperation, o.Operation)
@@ -714,7 +721,7 @@ func (rs *ResultsRequestStats) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	return nil
 }
 
-// validate checks that exactly one of Width and Count is set.
+// validate checks that exactly one of Width and Count is set, and that it is positive.
 func (rr ResultsRequestStatsOver) validate() error {
 	if rr.Width.IsSet() && rr.Count.IsSet() {
 		return ErrResultsRequestStatsOverInvalid
@@ -722,6 +729,14 @@ func (rr ResultsRequestStatsOver) validate() error {
 
 	if !rr.Width.IsSet() && !rr.Count.IsSet() {
 		return ErrResultsRequestStatsOverEmpty
+	}
+
+	if rr.Width.IsSet() && rr.Width.Value() <= 0 {
+		return ErrResultsRequestStatsOverWidthLow
+	}
+
+	if rr.Count.IsSet() && rr.Count.Value() <= 0 {
+		return ErrResultsRequestStatsOverCountLow
 	}
 
 	return nil
