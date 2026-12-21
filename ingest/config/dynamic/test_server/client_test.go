@@ -272,19 +272,17 @@ func TestManagerOnlyTakesWhatItCanRun(t *testing.T) {
 	byClass := mk(t, `testplugin`, `myclass`, &dynamic.Assignment{Classes: []string{`edge`}})
 	byID := mk(t, `testplugin`, `byid`, &dynamic.Assignment{UUIDs: []uuid.UUID{id}})
 
-	waitFor(t, `the assigned configs to land`, func() bool {
-		ents, _ := os.ReadDir(storage)
-		return len(ents) == 3
-	})
+	// only .conf files count, a write in flight leaves a .temp file there for a moment
+	waitFor(t, `the assigned configs to land`, func() bool { return len(confFiles(t, storage)) == 3 })
 	got := map[string]bool{}
-	ents, _ := os.ReadDir(storage)
-	for _, e := range ents {
-		got[e.Name()] = true
+	names := confFiles(t, storage)
+	for _, n := range names {
+		got[n] = true
 	}
 	for _, want := range []dynamic.RunnerDefinition{mine, byClass, byID} {
 		f := `testplugin_` + want.Name + `_` + want.UUID.String() + `.conf`
 		if !got[f] {
-			t.Errorf("%s should have been written, storage holds %v", want.Name, ents)
+			t.Errorf("%s should have been written, storage holds %v", want.Name, names)
 		}
 	}
 	for _, unwanted := range []string{`wrongkind`, `someoneelse`, `otherclass`} {

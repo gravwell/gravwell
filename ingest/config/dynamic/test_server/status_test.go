@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"uuid"
@@ -81,10 +82,7 @@ func TestTesterBadIntervalReportsUp(t *testing.T) {
 	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `1s`)); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, `the good runner to be written`, func() bool {
-		ents, _ := os.ReadDir(storage)
-		return len(ents) == 1
-	})
+	waitFor(t, `the good runner to be written`, func() bool { return len(confFiles(t, storage)) == 1 })
 	waitFor(t, `the good runner to report clean`, func() bool {
 		st, ok := statusOf(t, h, runner)
 		return ok && st.OK()
@@ -100,10 +98,7 @@ func TestTesterBadIntervalReportsUp(t *testing.T) {
 	if st.Updated.IsZero() || st.Since.IsZero() {
 		t.Errorf("status carries no timestamps: %+v", st)
 	}
-	good, err := os.ReadFile(onlyFile(t, storage))
-	if err != nil {
-		t.Fatal(err)
-	}
+	onlyFile(t, storage) // the good one was written
 
 	// now break it the way an operator would, a duration with no unit
 	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `3`)); err != nil {
@@ -123,16 +118,12 @@ func TestTesterBadIntervalReportsUp(t *testing.T) {
 		t.Errorf("the failure is attributed to %v, want %v", st.Ingester, ingester)
 	}
 
-	// and the configuration that worked is still on disk and still running.  Pulling it
-	// out from under a running ingester because someone saved a typo would be worse than
-	// the typo.
-	still, err := os.ReadFile(onlyFile(t, storage))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(still) != string(good) {
-		t.Errorf("a rejected configuration replaced the working one on disk:\n%s", still)
-	}
+	// and the version it was meant to replace is not left running.  An edit is how a
+	// credential is rotated or a host moved off, and one that does not take must not
+	// leave the old configuration going indefinitely.
+	waitFor(t, `the old configuration to be stopped`, func() bool {
+		return len(confFiles(t, storage)) == 0
+	})
 
 	// fix it, and the error should clear itself without anything having to retract it
 	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `5s`)); err != nil {
@@ -177,10 +168,7 @@ func TestTesterBadTagReportsUp(t *testing.T) {
 		st, ok := statusOf(t, h, runner)
 		return ok && st.OK()
 	})
-	onDisk, err := os.ReadFile(onlyFile(t, storage))
-	if err != nil {
-		t.Fatal(err)
-	}
+	onlyFile(t, storage) // the good one was written
 
 	// every one of these is a tag the indexer refuses at negotiation
 	for _, tag := range []string{`bad tag`, `bad!tag`, `bad.tag`, `bad/tag`, `bad*tag`} {
@@ -192,7 +180,7 @@ func TestTesterBadTagReportsUp(t *testing.T) {
 			}
 			waitFor(t, `the bad tag to be reported`, func() bool {
 				st, ok := statusOf(t, h, runner)
-				return ok && !st.OK()
+				return ok && strings.Contains(st.Error, tag)
 			})
 			st, _ := statusOf(t, h, runner)
 			if !strings.Contains(strings.ToLower(st.Error), `tag`) {
@@ -204,13 +192,9 @@ func TestTesterBadTagReportsUp(t *testing.T) {
 			if st.Ingester != ingester {
 				t.Errorf("attributed to %v, want %v", st.Ingester, ingester)
 			}
-			// and the configuration that worked is still the one on disk
-			still, err := os.ReadFile(onlyFile(t, storage))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(still) != string(onDisk) {
-				t.Errorf("a rejected tag replaced the working config on disk:\n%s", still)
+			// and the version it replaced is not left running
+			if files := confFiles(t, storage); len(files) != 0 {
+				t.Errorf("the old configuration is still on disk after a rejected edit: %v", files)
 			}
 
 			// put it back and the error clears
@@ -286,18 +270,28 @@ func TestTesterBadIntervalRefusesPush(t *testing.T) {
 }
 
 // onlyFile asserts the directory holds exactly one file and returns its path.
-func onlyFile(t *testing.T, dir string) string {
+// confFiles lists the .conf files in a storage directory, which is what a loader sees.  A
+// write in flight also leaves a randomly named .temp file there for a moment, and counting
+// that as a config makes a wait finish early or never.
+func confFiles(t *testing.T, dir string) (names []string) {
 	t.Helper()
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ents) != 1 {
-		names := make([]string, 0, len(ents))
-		for _, e := range ents {
+	for _, e := range ents {
+		if filepath.Ext(e.Name()) == `.conf` {
 			names = append(names, e.Name())
 		}
+	}
+	return
+}
+
+func onlyFile(t *testing.T, dir string) string {
+	t.Helper()
+	names := confFiles(t, dir)
+	if len(names) != 1 {
 		t.Fatalf("expected exactly one config in %s, got %v", dir, names)
 	}
-	return dir + string(os.PathSeparator) + ents[0].Name()
+	return filepath.Join(dir, names[0])
 }
