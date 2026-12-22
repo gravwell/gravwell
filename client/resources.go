@@ -216,15 +216,9 @@ func (c *Client) LookupResource(name string) (types.Resource, error) {
 	return c.get[types.Resource](lookupResourcesNameUrl(name))
 }
 
-// cloneRequest is the body of a clone request. Name is left out when empty so
-// the server picks the default name.
-type cloneRequest struct {
-	Name string `json:",omitempty"`
-}
-
 // CloneResource creates a copy of an existing resource (specified by ID) with the
 // Name field set to the newName parameter. An empty newName has the server
 // name the copy "Copy of <original name>".
 func (c *Client) CloneResource(id string, newName string) (types.Resource, error) {
-	return c.post[cloneRequest, types.Resource](resourcesIdCloneUrl(id), &cloneRequest{Name: newName})
+	return c.post[types.CloneRequest, types.Resource](resourcesIdCloneUrl(id), &types.CloneRequest{Name: newName})
 }

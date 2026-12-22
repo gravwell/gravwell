@@ -104,3 +104,9 @@ func (r Resource) ToPatch() ResourcePatch {
 }
 
 type ResourceListResponse = ListResponse[Resource]
+
+// CloneRequest is the body of a clone request.
+// Name is left out when empty so the server picks the default name.
+type CloneRequest struct {
+	Name string `json:",omitempty"`
+}
