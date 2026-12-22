@@ -53,7 +53,7 @@ func NewNav() *cobra.Command {
 		nil,
 		[]action.Pair{
 			listActions(),
-			importCreate(),
+			uploadCreate(),
 			download(),
 			delete(),
 			cancel(),
@@ -88,8 +88,8 @@ func listActions() action.Pair {
 	)
 }
 
-// importCreate is the create function for flows, but the flow itself is created from JSON slurped from a file
-func importCreate() action.Pair {
+// uploadCreate is the create function for flows, but the flow itself is created from JSON slurped from a file
+func uploadCreate() action.Pair {
 	var validGIDs map[int32]string // cached each SetArg so we don't hit the backend on every key
 	return scaffoldcreate.NewCreateAction("flow",
 		map[string]scaffoldcreate.Field{
@@ -174,7 +174,7 @@ func importCreate() action.Pair {
 			return
 		},
 		scaffoldcreate.Options{
-			Use: "import",
+			Use: "upload",
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.ScheduleWrite},
 				XPermissions: []types.Capability{types.ScheduleWrite},
@@ -183,7 +183,7 @@ func importCreate() action.Pair {
 
 func download() action.Pair {
 	return scaffold.NewBasicAction("download", "download the JSON representation of a flow",
-		"Download a flow as JSON so it can be re-imported later. Flows can be specified by ID or GUID.\n"+
+		"Download a flow as JSON so it can be uploaded again later. Flows can be specified by ID or GUID.\n"+
 			"Prints to STDOUT unless -o is specified.",
 		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			flow, err := connection.Client.GetFlow(fs.Arg(0))

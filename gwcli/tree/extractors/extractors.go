@@ -61,7 +61,7 @@ func NewNav() *cobra.Command {
 			delete(),
 			modules(),
 			edit(),
-			importUpload(),
+			uploadExtractor(),
 			find(),
 			clear(),
 		}, treeutils.NodeOptions{CommandAliases: aliases})
@@ -415,8 +415,8 @@ func edit() action.Pair {
 	)
 }
 
-func importUpload() action.Pair {
-	return scaffold.NewBasicAction("import", "import extractor from file",
+func uploadExtractor() action.Pair {
+	return scaffold.NewBasicAction("upload", "upload extractor from file",
 		"Uploads a TOML-formatted file containing one or more autoextractor definitions.\n"+
 			"Gravwell will parse these definitions and install or update autoextractors as appropriate.",
 		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
@@ -446,7 +446,7 @@ func importUpload() action.Pair {
 			return []scaffold.Result{{Output: sb.String(), Success: true}}, nil
 		},
 		scaffold.BasicOptions{
-			Usage: "import " + ft.Mandatory("path/to/file.toml"),
+			Usage: "upload " + ft.Mandatory("path/to/file.toml"),
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.ExtractorWrite},
 				XPermissions: []types.Capability{types.ExtractorWrite},
