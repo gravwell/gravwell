@@ -1088,7 +1088,7 @@ func (c *Client) ImportSearchBatchInfo(rdr io.Reader, gid int32, name, info stri
 
 func (c *Client) importSearch(rdr io.Reader, flds map[string]string) (err error) {
 	var resp *http.Response
-	if resp, err = c.uploadMultipartFile(importPersistentSearchUrl(), importFormFile, `file`, rdr, flds); err != nil {
+	if resp, err = c.uploadMultipartFile(uploadPersistentSearchUrl(), importFormFile, `file`, rdr, flds); err != nil {
 		return
 	}
 	if resp.StatusCode != 200 {

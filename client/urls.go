@@ -81,7 +81,7 @@ const (
 	REFRESH_SEARCH_SESSIONS_URL           = `/api/refresh/search-sessions`
 	SEARCHES_ID_EXPLORE_URL               = `/api/searches/%s/explore/%s`
 	SEARCHES_ID_RENDERER_URL              = `/api/searches/%s/renderer/%s`
-	IMPORT_PERSISTENT_SEARCH_URL          = `/api/import/persistent-search`
+	UPLOAD_PERSISTENT_SEARCH_URL          = `/api/upload/persistent-search`
 	SEARCHES_URL                          = `/api/searches`
 	SEARCH_HISTORY_URL                    = `/api/search-history`
 	LIST_SEARCH_HISTORY_URL               = `/api/list/search-history`
@@ -301,8 +301,8 @@ func searchesIdStopUrl(id string) string {
 	return fmt.Sprintf(SEARCHES_ID_STOP_URL, id)
 }
 
-func importPersistentSearchUrl() string {
-	return IMPORT_PERSISTENT_SEARCH_URL
+func uploadPersistentSearchUrl() string {
+	return UPLOAD_PERSISTENT_SEARCH_URL
 }
 
 func searchesIdUrl(id string) string {
