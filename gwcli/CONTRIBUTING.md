@@ -2,7 +2,7 @@
 
 In essence, gwcli is a [Cobra](http://cobra.dev) command tree that can be crawled around via our [Bubble Tea](https://github.com/charmbracelet/bubbletea) instance.
 
-gwcli is built to allow more functionality to be easily plugged in; it follows design principles closer to that of a toolbox/framework. For instance, [list scaffolding](utilities/scaffold/scaffoldlist/list.go) provides complete functionality for listing any kind of data in a unified way while requiring minimal code. The goal is to genericize as much as possible, so future developers can simply call these genericized subroutines. See [Scaffolded](#scaffolded).
+gwcli is built to allow more functionality to be easily plugged in; it follows design principles closer to that of a toolbox/framework. For instance, [list scaffolding](internal/utilities/scaffold/scaffoldlist/list.go) provides complete functionality for listing any kind of data in a unified way while requiring minimal code. The goal is to genericize as much as possible, so future developers can simply call these genericized subroutines. See [Scaffolded](#scaffolded).
 
 # Terminology
 
@@ -18,7 +18,7 @@ Tree nodes (commands that require further input/are submenus), such as `user`, a
 
 # Quick Tips
 
-- Configuration (and thus, defaults) is handled by the [cfgdir](gwcli/utilities/cfgdir/cfgdir.go) package.
+- Configuration (and thus, defaults) is handled by the [cfgdir](internal/utilities/cfgdir/cfgdir.go) package.
 
 - If your action seems to hang until a key is pressed, try returning a `.Blink`. This typically is not necessary, but the TUI only redraws when a messages occurs. If you are only returning nils, but need an update to occur, there will nothing to proc it.
 
@@ -48,7 +48,7 @@ The testing suite for gwcli has three kinds of tests: internal_test.go, noci_tes
 
 *noci* tests are tests that require a gravwell instance to hook into, therefore making them unsuitable for use in a CI/CD pipeline (without spinning up a backend). These tests are expected to destructively alter the target instance and are tagged with the "noci" build tag. All tests that do not expect a backend are tagged with "ci" and/or "teatest".
 
-There are also TeaTests, tests that take advantage of Charm's experimental [teatest package](https://github.com/charmbracelet/x/tree/main/exp/teatest) (which you can read about [here](https://charm.land/blog/teatest/)). They are functionally similar to other tests, but with the addition of the `golden` file. Golden files are basically the output of a tea.Model's view put into a file. When the tests are run, a `diff` is executed against the golden file and the test's output. If they match, great. If not, back to work. What this means, however, is that changes made to the visual component of actions that use teatest must have their golden files regenerated. To do this, run go test with the `-update` flag (datascope, for example: `go test ./tree/query/datascope -run ^Test_ -update`). TeaTest also does not play nicely with the `-race` flag. 
+There are also TeaTests, tests that take advantage of Charm's experimental [teatest package](https://github.com/charmbracelet/x/tree/main/exp/teatest) (which you can read about [here](https://charm.land/blog/teatest/)). They are functionally similar to other tests, but with the addition of the `golden` file. Golden files are basically the output of a tea.Model's view put into a file. When the tests are run, a `diff` is executed against the golden file and the test's output. If they match, great. If not, back to work. What this means, however, is that changes made to the visual component of actions that use teatest must have their golden files regenerated. To do this, run go test with the `-update` flag (datascope, for example: `go test ./internal/tree/query/datascope -run ^Test_ -update`). TeaTest also does not play nicely with the `-race` flag. 
     - Ultimately, teatest has limited usefulness over manually testing visual components, particularly as it requires a `tea.Model` which our actions do not implement (Mother does, but child actions implement our `action.Model` instead and typically pass by reference).
 
 The easiest way to test gwcli is to run `mage test:all -server=<host:port>`. All non-teatests are run with `-race`.
@@ -67,7 +67,7 @@ Add your new nav to the `[]*cobra.Command` of whatever nav you want to be its pa
 
 Adding navs to the root of the tree is similarly easy; root is nothing more than a nav with some extra fluff on it.
 
-See the [queries](tree/queries/queries.go) nav as an example of a nav attached to root (in root.go), with navs and actions under it.
+See the [queries](internal/tree/queries/queries.go) nav as an example of a nav attached to root (in root.go), with navs and actions under it.
 
 ## Adding a New Action
 
@@ -77,7 +77,7 @@ Creating a new action will depend heavily on whether or not you are using a scaf
 
 Most things people want to do with a cli app fall into one of several buckets. Folks typically want to create data, delete data, edit data, or list data. As such, gwcli has skeletons in place to make creating these types of actions super easy!
 
-These frameworks are known as "scaffolds". Each scaffold package has a header comment describing how to use it. In general, you will create a new package for your action, call `scaffold*.New*Action()`, and then insert the returned action pair into the []action.Pair of the parent's `GenerateNav()` call. The [macro actions](gwcli/tree/macros/macros.go) make good examples for most of the scaffolds.
+These frameworks are known as "scaffolds". Each scaffold package has a header comment describing how to use it. In general, you will create a new package for your action, call `scaffold*.New*Action()`, and then insert the returned action pair into the []action.Pair of the parent's `GenerateNav()` call. The [macro actions](internal/tree/macros/macros.go) make good examples for most of the scaffolds.
 
 ### Bare
 
@@ -93,7 +93,7 @@ Actions can be invoked in three ways, all of which you must take into account.
 
 3) Interactive: Interactive mode is as it sounds on the tin: an action was called via the TUI's prompt (or Hybrid mode and it called Spawn). The action.Model you defined will kick in and process until the user completes/cancels their work or an unrecoverable error occurs.
 
-The [ingest](gwcli/tree/ingest/ingest.go) action and [Basic scaffold](gwcli/utilities/scaffold/basic.go) make pretty good examples.
+The [ingest](internal/tree/ingest/ingest.go) action and [Basic scaffold](internal/utilities/scaffold/basic.go) make pretty good examples.
 
 # Packages
 
@@ -145,7 +145,7 @@ Root begins generation as it is just a Nav. Take a look at `Execute()` in root.g
 
 The cobra.Command.Annotations hashtable carries markers that alter how gwcli displays that command.
 
-The [annotations](gwcli/internal/annotations/annotations.go) package is responsible for applying these annotations and reading out their state.
+The [annotations](internal/annotations/annotations.go) package is responsible for applying these annotations and reading out their state.
 
 Currently, these annotations are used solely for restricting access to the command. When a command is invoked directly, its requirements are checked for satisfaction via CheckRequirements. When [Mother](#mother-the-beating-heart-of-gwcli) is spawned, all commands have their annotations consolidated down to a single entry so they can be read quickly.
 
@@ -174,13 +174,13 @@ flowchart
 
 Navigation is just a couple of pointers; `Mother.root` is the root of the tree and `Mother.pwd` is her current position.
 
-Child actions are held in the Action map singleton implemented in [action.go](action/action.go). Basically, `treeutils.GenerateAction()` registers the `action.Model` and its `cobra.Command` in a hashtable and Mother looks up these `action.Model`s when it is time to invoke them interactively. This isn't necessary when invoked non-interactively (ex: from your shell's command line) because we can just use cobra's `.RunE()`. See [below](#actionmodel) for more information on `action.Model`s.
+Child actions are held in the Action map singleton implemented in [action.go](internal/action/action.go). Basically, `treeutils.GenerateAction()` registers the `action.Model` and its `cobra.Command` in a hashtable and Mother looks up these `action.Model`s when it is time to invoke them interactively. This isn't necessary when invoked non-interactively (ex: from your shell's command line) because we can just use cobra's `.RunE()`. See [below](#actionmodel) for more information on `action.Model`s.
 
 When a child action is being interacted with, Mother runs in "handoff" mode. When her `.Update()` is called, it quickly passes control to the child action's `.Update()`. Same for `.View()`. Note, however, that we never call a child's `.Update()` without `Mother.Update()` calling it. This allows Mother to check for kill keys and the child's `.Done()` first so she knows if she must reassert control instead of passing to the child.
 
 History is handled by `history.go` in the `mother` package and is fairly straightforward. Go check it out if you are interested, but it is functionally complete until someone tackles persistent history.
 
-Input parsing, for when a Mother is in control, is managed by `processInput()`. The heavy lifter here is the [`Walk()` subroutine](gwcli/utilities/uniques/uniques.go), which recursively walks a string and decides what the user meant by it.
+Input parsing, for when a Mother is in control, is managed by `processInput()`. The heavy lifter here is the [`Walk()` subroutine](internal/utilities/uniques/uniques.go), which recursively walks a string and decides what the user meant by it.
 
 ## action.Model
 
@@ -212,7 +212,7 @@ flowchart
 ## Custom Suggestion and Tab-Completion Engine
 
 To improve the flexibility and power of completions in interactive mode, gwcli uses a custom engine for identifying what a user is attempting to type at the prompt.
-This engine is powered by `traverse.DeriveSuggestions()` and triggered whenever a key press is detected in Mother's `Update()` subroutine. See [DeriveSuggestions](gwcli/mother/traverse/traverse.go) for more details on how it operates.
+This engine is powered by `traverse.DeriveSuggestions()` and triggered whenever a key press is detected in Mother's `Update()` subroutine. See [DeriveSuggestions](internal/mother/traverse/traverse.go) for more details on how it operates.
 
 ### Why?
 

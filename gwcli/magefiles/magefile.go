@@ -25,7 +25,7 @@ import (
 	"strings"
 
 	"github.com/gravwell/gravwell/v4/gwcli/internal/testsupport"
-	"github.com/gravwell/gravwell/v4/gwcli/utilities/cfgdir"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/utilities/cfgdir"
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
 )
@@ -171,7 +171,7 @@ func runTeaTests(coverage *bool) (combinedOut string, _ error) {
 	if coverage != nil && *coverage {
 		args = append(args, "-cover")
 	}
-	args = append(args, "./tree/query/datascope")
+	args = append(args, "./internal/tree/query/datascope")
 	verboseln(mid("Running TeaTests..."))
 	_, err := sh.Exec(nil, &sb, &sb, "go", args...)
 	return sb.String(), err

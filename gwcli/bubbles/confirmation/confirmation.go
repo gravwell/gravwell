@@ -12,8 +12,8 @@ package confirmation
 import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
-	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/hotkeys"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/stylesheet"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/stylesheet/hotkeys"
 )
 
 type Model struct {

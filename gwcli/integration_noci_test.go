@@ -33,7 +33,7 @@ import (
 	grav "github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/testsupport"
-	"github.com/gravwell/gravwell/v4/gwcli/utilities/cfgdir"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/utilities/cfgdir"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

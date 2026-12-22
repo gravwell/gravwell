@@ -30,8 +30,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/exp/teatest"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/annotations"
-	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
-	"github.com/gravwell/gravwell/v4/gwcli/utilities/treeutils"
+	ft "github.com/gravwell/gravwell/v4/gwcli/internal/stylesheet/flagtext"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/utilities/treeutils"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )

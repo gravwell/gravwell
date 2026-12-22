@@ -18,8 +18,8 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/multiselectlist"
-	"github.com/gravwell/gravwell/v4/gwcli/clilog"
-	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/clilog"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/stylesheet"
 	"github.com/gravwell/gravwell/v4/ingest/log"
 )
 

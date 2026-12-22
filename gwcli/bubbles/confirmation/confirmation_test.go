@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"github.com/gravwell/gravwell/v4/gwcli/bubbles/confirmation"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/stylesheet/hotkeys"
 	"github.com/gravwell/gravwell/v4/gwcli/internal/testsupport"
-	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/hotkeys"
 	"github.com/stretchr/testify/assert"
 )
 

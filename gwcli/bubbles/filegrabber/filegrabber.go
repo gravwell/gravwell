@@ -17,9 +17,9 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/gravwell/gravwell/v4/gwcli/clilog"
-	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
-	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/sigils"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/clilog"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/stylesheet"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/stylesheet/sigils"
 )
 
 // FileGrabber is a wrapper around the FilePicker bubble that bolts on additional functionality.

@@ -15,7 +15,7 @@ package main
 import (
 	"os"
 
-	"github.com/gravwell/gravwell/v4/gwcli/tree"
+	"github.com/gravwell/gravwell/v4/gwcli/internal/tree"
 )
 
 func init() {
