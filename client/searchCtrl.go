@@ -24,10 +24,10 @@ import (
 )
 
 const (
-	importFormGID       = `GID`
-	importFormFile      = `file`
-	importFormBatchName = `BatchName`
-	importFormBatchInfo = `BatchInfo`
+	uploadFormGID       = `GID`
+	uploadFormFile      = `file`
+	uploadFormBatchName = `BatchName`
+	uploadFormBatchInfo = `BatchInfo`
 
 	defaultInterval = 2 * time.Second
 )
@@ -1048,9 +1048,9 @@ func (c *Client) DownloadSearch(ctx context.Context, sid string, tr types.TimeRa
 	return
 }
 
-// ImportSearch uploads an archived search to Gravwell. The gid parameter specifies
+// UploadSearchArchive uploads an archived search to Gravwell. The gid parameter specifies
 // a group to share with, if desired.
-func (c *Client) ImportSearch(rdr io.Reader, gid int32) (err error) {
+func (c *Client) UploadSearchArchive(rdr io.Reader, gid int32) (err error) {
 	var flds map[string]string
 	if gid > 0 {
 		if !c.userDetails.IsGroupMember(gid) {
@@ -1058,37 +1058,37 @@ func (c *Client) ImportSearch(rdr io.Reader, gid int32) (err error) {
 			return
 		}
 		flds = map[string]string{
-			importFormGID: strconv.FormatInt(int64(gid), 10),
+			uploadFormGID: strconv.FormatInt(int64(gid), 10),
 		}
 	}
-	return c.importSearch(rdr, flds)
+	return c.uploadSearchArchive(rdr, flds)
 }
 
-// ImportSearchBatchInfo uploads an archived search to Gravwell with optional batch information.
+// UploadSearchArchiveBatchInfo uploads an archived search to Gravwell with optional batch information.
 // The gid parameter specifies a group to share with, if desired.
 // The name and info parameters are optional extended batch information
-func (c *Client) ImportSearchBatchInfo(rdr io.Reader, gid int32, name, info string) (err error) {
+func (c *Client) UploadSearchArchiveBatchInfo(rdr io.Reader, gid int32, name, info string) (err error) {
 	flds := map[string]string{}
 	if gid > 0 {
 		if !c.userDetails.IsGroupMember(gid) {
 			err = fmt.Errorf("Logged in user not in group %d", gid)
 			return
 		}
-		flds[importFormGID] = strconv.FormatInt(int64(gid), 10)
+		flds[uploadFormGID] = strconv.FormatInt(int64(gid), 10)
 	}
 	if name != `` {
-		flds[importFormBatchName] = name
+		flds[uploadFormBatchName] = name
 	}
 	if info != `` {
-		flds[importFormBatchInfo] = info
+		flds[uploadFormBatchInfo] = info
 	}
 
-	return c.importSearch(rdr, flds)
+	return c.uploadSearchArchive(rdr, flds)
 }
 
-func (c *Client) importSearch(rdr io.Reader, flds map[string]string) (err error) {
+func (c *Client) uploadSearchArchive(rdr io.Reader, flds map[string]string) (err error) {
 	var resp *http.Response
-	if resp, err = c.uploadMultipartFile(uploadPersistentSearchUrl(), importFormFile, `file`, rdr, flds); err != nil {
+	if resp, err = c.uploadMultipartFile(uploadPersistentSearchUrl(), uploadFormFile, `file`, rdr, flds); err != nil {
 		return
 	}
 	if resp.StatusCode != 200 {

@@ -230,7 +230,7 @@ func importAction() action.Pair {
 				return 0, "", err
 			}
 			defer clilog.CloseFile(f)
-			return 0, "", connection.Client.ImportSearch(f, 0)
+			return 0, "", connection.Client.UploadSearchArchive(f, 0)
 
 		},
 		scaffoldcreate.Options{
