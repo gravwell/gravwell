@@ -368,19 +368,18 @@ func startPositionFor(initialCheckpoint string) eventhubs.StartPosition {
 	return eventhubs.StartPosition{Earliest: new(true)}
 }
 
-// entryTimestamp picks the timestamp for a received event: if time parsing is
-// enabled it tries to extract a timestamp from the event body, falling back to
-// the event's enqueued time (and disabling parsing for subsequent events on this
-// hub) if extraction fails, and finally to the current time if no enqueued time
-// is available at all.
+// entryTimestamp picks the timestamp for a received event: if time
+// parsing is enabled it tries to extract a timestamp from the event
+// body, falling back to the event's enqueued time if extraction
+// fails, and finally to the current time if no enqueued time is
+// available at all.
 func entryTimestamp(hubDef *eventHubConf, tg *timegrinder.TimeGrinder, data []byte, enqueued *time.Time) entry.Timestamp {
 	if !hubDef.Parse_Time {
 		return fallbackTimestamp(enqueued)
 	}
 	ts, ok, err := tg.Extract(data)
 	if !ok || err != nil {
-		// failed to extract, use the enqueued time from here on out
-		hubDef.Parse_Time = false
+		// failed to extract, use the enqueued time for this entry
 		return fallbackTimestamp(enqueued)
 	}
 	return entry.FromStandard(ts)

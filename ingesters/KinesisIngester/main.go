@@ -389,8 +389,7 @@ func main() {
 							} else {
 								ts, ok, err := tg.Extract(ent.Data)
 								if !ok || err != nil {
-									// something went wrong, switch to using kinesis timestamps
-									stream.Parse_Time = false
+									// something went wrong, use the kinesis timestamp
 									ent.TS = entry.FromStandard(*r.ApproximateArrivalTimestamp)
 								} else {
 									ent.TS = entry.FromStandard(ts)
