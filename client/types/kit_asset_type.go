@@ -19,7 +19,7 @@ const (
 	KitAssetAX              KitAssetType = KitAssetType(AssetAX)
 	KitAssetSavedQuery      KitAssetType = KitAssetType(AssetSavedQuery)
 	KitAssetResource        KitAssetType = KitAssetType(AssetResource)
-	KitAssetFile            KitAssetType = KitAssetType(AssetFile)
+	KitAssetFile            KitAssetType = KitAssetType(AssetUserFile)
 	KitAssetTemplate        KitAssetType = KitAssetType(AssetTemplate)
 	KitAssetScheduledSearch KitAssetType = KitAssetType(AssetScheduledSearch)
 	KitAssetScheduledScript KitAssetType = KitAssetType(AssetScheduledScript)
