@@ -152,7 +152,7 @@ const (
 	KIT_BUILD_REQUESTS_ID_URL             = `/api/kit-build-requests/%s`
 	AUTO_EXTRACTORS_URL                   = `/api/auto-extractors`
 	LIST_AUTO_EXTRACTORS_URL              = `/api/list/auto-extractors`
-	AUTO_EXTRACTORS_IMPORT_URL            = `/api/import/auto-extractors`
+	UPLOAD_AUTO_EXTRACTORS_URL            = `/api/upload/auto-extractors`
 	VALIDATE_AUTO_EXTRACTOR_URL           = `/api/validate/auto-extractor`
 	AUTO_EXTRACTORS_ID_URL                = `/api/auto-extractors/%s`
 	RESOLVE_AUTO_EXTRACTOR_URL            = `/api/resolve/auto-extractor`
@@ -518,8 +518,8 @@ func autoExtractorsUrl() string {
 	return AUTO_EXTRACTORS_URL
 }
 
-func autoExtractorsImportUrl() string {
-	return AUTO_EXTRACTORS_IMPORT_URL
+func uploadAutoExtractorsUrl() string {
+	return UPLOAD_AUTO_EXTRACTORS_URL
 }
 
 func validateAutoExtractorUrl() string {
@@ -755,7 +755,7 @@ func uploadAssetUrl(t types.AssetFileType) (string, error) {
 
 	// one extractor file can hold many extractors, so its route is plural
 	if t == types.AssetFileTypeAutoExtractor {
-		return fmt.Sprintf(UPLOAD_ASSET_URL, "auto-extractors"), nil
+		return uploadAutoExtractorsUrl(), nil
 	}
 
 	return fmt.Sprintf(UPLOAD_ASSET_URL, string(t)), nil

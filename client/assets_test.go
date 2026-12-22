@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -296,4 +297,95 @@ func TestUploadAsset(t *testing.T) {
 			t.Errorf("err = %v, want ErrNoLogin", err)
 		}
 	})
+}
+
+func TestUploadExtractions(t *testing.T) {
+	content := []byte("[ExtractorEntry]\nTag=foo\n")
+
+	tests := []struct {
+		name       string
+		labels     []string
+		wantLabels string
+		status     int
+		respond    string
+		wantNames  []string
+		wantErr    func(error) bool
+	}{
+		{"labels given", []string{"a", "b"}, `["a","b"]`, http.StatusOK, `[{"Name":"one"},{"Name":"two"}]`, []string{"one", "two"}, nil},
+		{"nil labels", nil, "", http.StatusOK, `[{"Name":"one"}]`, []string{"one"}, nil},
+		{"empty labels", []string{}, "", http.StatusOK, `[]`, nil, nil},
+		{"400 passes through", nil, "", http.StatusBadRequest, "bad toml", nil, func(err error) bool {
+			var ce *ClientError
+			return errors.As(err, &ce) && ce.StatusCode == http.StatusBadRequest && strings.Contains(ce.Error(), "bad toml")
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotPath, gotLabels string
+			var hasLabels bool
+			var gotContent []byte
+
+			mux := http.NewServeMux()
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				if err := r.ParseMultipartForm(1 << 20); err != nil {
+					t.Errorf("parse multipart: %v", err)
+					return
+				}
+
+				gotLabels, hasLabels = "", false
+				if v, ok := r.MultipartForm.Value["labels"]; ok {
+					gotLabels, hasLabels = v[0], true
+				}
+
+				f, _, err := r.FormFile("file")
+				if err != nil {
+					t.Errorf("form file: %v", err)
+					return
+				}
+				defer f.Close()
+				gotContent, _ = io.ReadAll(f)
+
+				w.WriteHeader(tt.status)
+				io.WriteString(w, tt.respond)
+			})
+			c := newTestClient(t, mux)
+
+			got, err := c.UploadExtractions(content, tt.labels)
+
+			if gotPath != "/api/upload/auto-extractors" {
+				t.Errorf("path = %q, want /api/upload/auto-extractors", gotPath)
+			}
+
+			if !bytes.Equal(gotContent, content) {
+				t.Errorf("content = %q, want %q", gotContent, content)
+			}
+
+			if hasLabels != (tt.wantLabels != "") || gotLabels != tt.wantLabels {
+				t.Errorf("labels = %q (present %v), want %q", gotLabels, hasLabels, tt.wantLabels)
+			}
+
+			if tt.wantErr != nil {
+				if !tt.wantErr(err) {
+					t.Errorf("err = %v", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var names []string
+			for _, ax := range got {
+				names = append(names, ax.Name)
+			}
+
+			if !slices.Equal(names, tt.wantNames) {
+				t.Errorf("names = %v, want %v", names, tt.wantNames)
+			}
+		})
+	}
 }

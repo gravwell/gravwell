@@ -18,7 +18,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/crewjam/rfc5424"
 	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
@@ -418,31 +417,25 @@ func edit() action.Pair {
 func uploadExtractor() action.Pair {
 	return scaffold.NewBasicAction("upload", "upload extractor from file",
 		"Uploads a TOML-formatted file containing one or more autoextractor definitions.\n"+
-			"Gravwell will parse these definitions and install or update autoextractors as appropriate.",
+			"Gravwell will parse these definitions and install or update autoextractors as appropriate.\n"+
+			"A 6.0 asset file is also accepted.",
 		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			b, err := os.ReadFile(fs.Arg(0))
 			if err != nil {
 				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
-			warnings, err := connection.Client.UploadExtraction(b)
+			axs, err := connection.Client.UploadExtractions(b, nil)
 			if err != nil {
 				return []scaffold.Result{{Output: err.Error()}}, nil
 			}
-			var sb strings.Builder
-			if len(warnings) > 0 {
-				var params = make([]rfc5424.SDParam, len(warnings))
-				for i, warn := range warnings {
-					params[i] = rfc5424.SDParam{
-						Name:  warn.Name,
-						Value: fmt.Sprint(warn.Err),
-					}
-					sb.WriteString(stylesheet.Cur.ErrorText.Render(fmt.Sprintf("Warning: %v: %v", warn.Name, warn.Err)))
-					sb.WriteString("\n")
-				}
 
-				clilog.Writer.Warn("extractor update caused warnings", params...)
-			}
+			var sb strings.Builder
 			sb.WriteString(phrases.SuccessfullyLoadedFile(fs.Arg(0)))
+			for _, ax := range axs {
+				sb.WriteString("\n")
+				sb.WriteString(ax.Name)
+			}
+
 			return []scaffold.Result{{Output: sb.String(), Success: true}}, nil
 		},
 		scaffold.BasicOptions{
