@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/gravwell/gravwell/v4/client/queryparams"
+	"github.com/gravwell/gravwell/v4/client/types"
 )
 
 const (
@@ -217,6 +218,8 @@ const (
 	LIST_USER_PREFERENCES_URL             = `/api/list/user-preferences`
 	USER_PREFERENCES_ID_URL               = `/api/user-preferences/%s`
 	LIST_ASSETS_URL                       = `/api/list/assets`
+	ASSET_ID_DOWNLOAD_URL                 = `/api/%s/%s/download`
+	UPLOAD_ASSET_URL                      = `/api/upload/%s`
 	TABLES_URL                            = `/api/tables`
 	LIST_TABLES_URL                       = `/api/list/tables`
 	TABLES_ID_URL                         = `/api/tables/%s`
@@ -730,4 +733,30 @@ func infoTimeZonesUrl() string {
 
 func resolveTimeRangeUrl() string {
 	return RESOLVE_TIME_RANGE_URL
+}
+
+func assetIdDownloadUrl(t types.AssetFileType, id string) (string, error) {
+	collection, ok := assetFileCollections[t]
+	if !ok {
+		return "", fmt.Errorf("unknown asset file type %q", t)
+	}
+
+	if id == "" {
+		return "", ErrEmptyID
+	}
+
+	return fmt.Sprintf(ASSET_ID_DOWNLOAD_URL, collection, id), nil
+}
+
+func uploadAssetUrl(t types.AssetFileType) (string, error) {
+	if _, ok := assetFileCollections[t]; !ok {
+		return "", fmt.Errorf("unknown asset file type %q", t)
+	}
+
+	// one extractor file can hold many extractors, so its route is plural
+	if t == types.AssetFileTypeAutoExtractor {
+		return fmt.Sprintf(UPLOAD_ASSET_URL, "auto-extractors"), nil
+	}
+
+	return fmt.Sprintf(UPLOAD_ASSET_URL, string(t)), nil
 }
