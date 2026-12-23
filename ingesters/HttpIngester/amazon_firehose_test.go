@@ -111,13 +111,15 @@ func requireAFHNow(t *testing.T, ents []*entry.Entry, want int) {
 }
 
 func TestAFHRequestTS(t *testing.T) {
-	soon := time.Now().Add(hecMaxFuture - time.Minute).Truncate(time.Millisecond)
+	now := time.Now().Truncate(time.Millisecond)
+	recent := now.Add(-time.Hour)
+	soon := now.Add(hecMaxFuture - time.Minute)
 	inRange := []struct {
 		name string
 		ms   int64
 		want time.Time
 	}{
-		{"recent", time.Now().Add(-time.Hour).Truncate(time.Millisecond).UnixMilli(), time.Now().Add(-time.Hour).Truncate(time.Millisecond)},
+		{"recent", recent.UnixMilli(), recent},
 		{"months ago", afhOldTime.UnixMilli(), afhOldTime},
 		{"just under a day ahead", soon.UnixMilli(), soon},
 	}

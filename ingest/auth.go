@@ -50,21 +50,24 @@ const (
 	minPrngLife  = 1024 //how many iterations on the PRNG before we demand a new cryptographically secure seed
 	prngVariance = 1024 //how much randomness in the PRNG life we allow
 
+	minChallengeIterations = 10000
+	maxChallengeIterations = 20000
 )
 
 var (
-	ErrInvalidStateResponseLen = errors.New("Invalid state response length")
-	ErrInvalidTagRequestLen    = errors.New("Invalid tag request length")
-	ErrInvalidTagResponseLen   = errors.New("Invalid tag response length")
-	ErrFailedAuthHashGen       = errors.New("Failed to generate authentication hash")
-	ErrFailedAuth              = errors.New("Failed authentication, bad secret")
-	ErrFailedTagNegotiation    = errors.New("Failed to negotiate tags")
-	ErrShortRead               = errors.New("Failed to read complete buffer")
-	ErrShortWrite              = errors.New("Failed to write complete buffer")
-	ErrInvalidAuthVersion      = errors.New("auth version is invalid")
-	ErrInvalidTenantName       = errors.New("auth tenant name is invalid")
-	ErrNilChallengeResponse    = errors.New("Got a nil challenge response")
-	ErrTenantAuthUnsupported   = errors.New("authentication endpoint does not support tenants")
+	ErrInvalidStateResponseLen     = errors.New("Invalid state response length")
+	ErrInvalidTagRequestLen        = errors.New("Invalid tag request length")
+	ErrInvalidTagResponseLen       = errors.New("Invalid tag response length")
+	ErrFailedAuthHashGen           = errors.New("Failed to generate authentication hash")
+	ErrFailedAuth                  = errors.New("Failed authentication, bad secret")
+	ErrFailedTagNegotiation        = errors.New("Failed to negotiate tags")
+	ErrShortRead                   = errors.New("Failed to read complete buffer")
+	ErrShortWrite                  = errors.New("Failed to write complete buffer")
+	ErrInvalidAuthVersion          = errors.New("auth version is invalid")
+	ErrInvalidTenantName           = errors.New("auth tenant name is invalid")
+	ErrNilChallengeResponse        = errors.New("Got a nil challenge response")
+	ErrTenantAuthUnsupported       = errors.New("authentication endpoint does not support tenants")
+	ErrInvalidIterationOnChallenge = errors.New("invalid challenge iteration count")
 
 	// prng is shared by every caller of NewChallenge.  An indexer generates a
 	// challenge per inbound ingester connection, each from its own goroutine, and
@@ -172,6 +175,10 @@ func GenAuthHash(password string) (AuthHash, error) {
 // If the computed response does not match an error is returned.  If the response
 // matches, nil is returned
 func VerifyResponse(auth AuthHash, chal Challenge, resp ChallengeResponse) error {
+	// might be a useless check, but be sure
+	if chal.Iterate < minChallengeIterations {
+		return ErrInvalidIterationOnChallenge
+	}
 	vResp, err := GenerateResponse(auth, chal)
 	if err != nil {
 		return err
@@ -202,7 +209,7 @@ func NewChallenge(auth AuthHash) (Challenge, error) {
 
 	prngMtx.Lock()
 	checkAndReseedPRNGNoLock()
-	iter := uint16(10000 + prng.Intn(10000))
+	iter := uint16(minChallengeIterations + prng.Intn(minChallengeIterations))
 	for i := range chal {
 		chal[i] = byte(prng.Intn(0xff))
 	}
@@ -219,6 +226,11 @@ func NewChallenge(auth AuthHash) (Challenge, error) {
 func GenerateResponse(auth AuthHash, ch Challenge) (resp *ChallengeResponse, err error) {
 	resp = &ChallengeResponse{
 		Version: ch.Version,
+	}
+	// make sure we got enough iterations from the server and not asked for too many
+	if ch.Iterate < minChallengeIterations || ch.Iterate > maxChallengeIterations {
+		err = ErrInvalidIterationOnChallenge
+		return
 	}
 	//hash first with SHA512
 	runningHash := make([]byte, 32)

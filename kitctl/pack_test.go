@@ -102,3 +102,33 @@ func TestWriteManifestClearsItemDetails(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", g, want)
 	}
 }
+
+// tests that pack reads a license from the file unpack writes, named for ID, not Name.
+// packKit and unpackKit call log.Fatal on failure, so a regression ends the test binary.
+func TestLicensePackUnpackRoundTrip(t *testing.T) {
+	const text = "license text"
+	itm := types.KitItem{Name: "BSD 2-Clause", ID: "license-id", Type: types.KitAssetLicense}
+
+	src := t.TempDir()
+	t.Chdir(src)
+	mf := kits.Manifest{ID: "io.test", Name: "test", Version: 1, Items: []types.KitItem{itm}}
+	if err := writeManifest(mf); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLicense(src, itm.ID, []byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	kit := filepath.Join(t.TempDir(), "out.kit")
+	packKit([]string{kit})
+
+	dst := t.TempDir()
+	t.Chdir(dst)
+	unpackKit([]string{kit})
+	got, err := readLicense(dst, itm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != text {
+		t.Fatalf("got license %q, want %q", got, text)
+	}
+}
