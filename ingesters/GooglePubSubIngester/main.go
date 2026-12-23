@@ -218,7 +218,6 @@ func main() {
 						ts, ok, err := tg.Extract(msg.Data)
 						if !ok || err != nil {
 							// failed to extract, use the publishtime
-							ps.Parse_Time = false
 							ent.TS = entry.FromStandard(msg.PublishTime)
 						} else {
 							ent.TS = entry.FromStandard(ts)
