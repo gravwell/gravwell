@@ -13,7 +13,7 @@ const (
 	AssetAX                     AssetType = "ax"
 	AssetSavedQuery             AssetType = "saved_query"
 	AssetResource               AssetType = "resource"
-	AssetFile                   AssetType = "file"
+	AssetUserFile               AssetType = "file"
 	AssetTemplate               AssetType = "template"
 	AssetSearchHistory          AssetType = "search_history"
 	AssetUserPreference         AssetType = "user_preference"
@@ -42,7 +42,7 @@ var AssetTypeMap = map[string]AssetType{
 	string(AssetAX):                     AssetAX,
 	string(AssetSavedQuery):             AssetSavedQuery,
 	string(AssetResource):               AssetResource,
-	string(AssetFile):                   AssetFile,
+	string(AssetUserFile):               AssetUserFile,
 	string(AssetTemplate):               AssetTemplate,
 	string(AssetSearchHistory):          AssetSearchHistory,
 	string(AssetUserPreference):         AssetUserPreference,

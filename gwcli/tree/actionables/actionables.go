@@ -88,7 +88,7 @@ func listAction() action.Pair {
 func get() action.Pair {
 	return scaffold.NewBasicAction("get", "view actionables as JSON",
 		"Display the JSON description of one or many actionables."+
-			"These descriptions can be used to export/import actionables via "+stylesheet.Cur.Action.Render("create")+".",
+			"These descriptions can be used to download/upload actionables via "+stylesheet.Cur.Action.Render("create")+".",
 		func(fs *pflag.FlagSet) (_ []scaffold.Result, addtlCmds tea.Cmd) {
 			var sb strings.Builder
 			for _, ID := range fs.Args() {

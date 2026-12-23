@@ -2,15 +2,14 @@ package client
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
-	"mime/multipart"
-	"net/http"
 	"strings"
 
 	"github.com/gravwell/gravwell/v4/client/queryparams"
 	"github.com/gravwell/gravwell/v4/client/types"
+	"github.com/gravwell/gravwell/v4/utils/jsoncompat"
 )
 
 // ExtractionSupportedEngines returns a list of valid engines for use in
@@ -83,30 +82,36 @@ func (c *Client) UpdateExtraction(ID string, p types.AXPatch) (updated types.AX,
 	return c.patch[types.AXPatch, types.AX](autoExtractorsIdUrl(ID), p)
 }
 
-// UploadExtraction uploads a TOML-formatted byteslice containing one or more autoextractor
-// definitions. Gravwell will parse these definitions and install or update autoextractors
-// as appropriate.
-func (c *Client) UploadExtraction(b []byte) (wrs []types.WarnResp, err error) {
-	var part io.Writer
-	var resp *http.Response
-	bb := new(bytes.Buffer)
-	wtr := multipart.NewWriter(bb)
-	if part, err = wtr.CreateFormFile(`extraction`, `extraction`); err != nil {
-		return
-	} else if _, err = part.Write(b); err != nil {
-		return
+// UploadExtractions uploads a TOML-formatted byteslice containing one or more autoextractor
+// definitions, or a 6.0 asset file. Gravwell will parse these definitions and install or update
+// autoextractors as appropriate, and returns the resulting autoextractors.
+//
+// If labels is non-empty, they are applied to every uploaded autoextractor.
+func (c *Client) UploadExtractions(b []byte, labels []string) ([]types.AX, error) {
+	var fields map[string]string
+	if len(labels) > 0 {
+		lbls, err := json.Marshal(labels, jsoncompat.Opts)
+		if err != nil {
+			return nil, err
+		}
+
+		fields = map[string]string{"labels": string(lbls)}
 	}
-	if err = wtr.Close(); err != nil {
-		return
-	}
-	resp, err = c.methodRequestURL(http.MethodPost, autoExtractorsImportUrl(), wtr.FormDataContentType(), bb)
+
+	resp, err := c.uploadMultipartFile(uploadAutoExtractorsUrl(), uploadFormFile, "extraction", bytes.NewReader(b), fields)
 	if err != nil {
-		return
+		return nil, err
 	}
 	defer drainResponse(resp)
-	if resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("Bad Status %s(%d): %v", resp.Status, resp.StatusCode, getBodyErr(resp.Body))
-		return
+
+	if err := aliasResponseError(c, resp); err != nil {
+		return nil, err
 	}
-	return
+
+	var axs []types.AX
+	if err := json.UnmarshalRead(resp.Body, &axs, jsoncompat.Opts); err != nil {
+		return nil, fmt.Errorf("failed to decode uploaded extractors: %w", err)
+	}
+
+	return axs, nil
 }

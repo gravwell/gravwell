@@ -84,6 +84,13 @@ func aliasResponseError(c *Client, resp *http.Response) error {
 	if resp.StatusCode == http.StatusOK {
 		return nil
 	}
+
+	return responseError(c, resp)
+}
+
+// responseError returns the error that corresponds to resp.StatusCode, regardless of whether it is a success code.
+// The response's body will be automatically drained.
+func responseError(c *Client, resp *http.Response) error {
 	defer drainResponse(resp)
 
 	switch resp.StatusCode {
