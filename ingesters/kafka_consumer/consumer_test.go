@@ -9,9 +9,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -139,7 +141,17 @@ func claimWith(topic string, msgs ...*sarama.ConsumerMessage) *fakeClaim {
 type fakeGroup struct {
 	sarama.ConsumerGroup
 	calls   atomic.Int32
+	closed  atomic.Bool
 	consume func(call int32) error
+	onClose func() // optional
+}
+
+func (fg *fakeGroup) Close() error {
+	if fg.onClose != nil {
+		fg.onClose()
+	}
+	fg.closed.Store(true)
+	return nil
 }
 
 func (fg *fakeGroup) Consume(_ context.Context, topics []string, _ sarama.ConsumerGroupHandler) error {
@@ -333,9 +345,243 @@ func TestStartReleasesLockOnClientError(t *testing.T) {
 	requireUnlocked(t, kc)
 }
 
-func TestRoutineExitsOnConsumeError(t *testing.T) {
+func TestRoutineRetriesConsumeErrors(t *testing.T) {
 	kc, _ := newTestConsumer(t, nil)
-	fg := &fakeGroup{consume: func(int32) error { return errors.New("broker gone") }}
+	kc.retryMin, kc.retryMax = time.Millisecond, 2*time.Millisecond
+	// the topic does not exist for the first few attempts, then it shows up
+	fg := &fakeGroup{consume: func(call int32) error {
+		if call <= 4 {
+			return sarama.ErrUnknownTopicOrPartition
+		}
+		kc.cf()
+		return nil
+	}}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	kc.routine(fg, &wg)
+	wg.Wait()
+	require.EqualValues(t, 5, fg.calls.Load())
+	require.True(t, fg.closed.Load(), "routine should close the consumer group on exit")
+}
+
+type logBuffer struct{ bytes.Buffer }
+
+func (*logBuffer) Close() error { return nil }
+
+func TestRoutineRepeatedErrorLogging(t *testing.T) {
+	const calls = 4
+	tests := []struct {
+		name string
+		join bool // whether each Consume gets as far as a group session before failing
+		logs int
+	}{
+		// brokers that time out make every attempt slow, that must not look like a healthy run
+		{name: `slow failures`, join: false, logs: 1},
+		{name: `failures after a session`, join: true, logs: calls - 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kc, _ := newTestConsumer(t, nil)
+			kc.retryMin, kc.retryMax = time.Millisecond, 2*time.Millisecond
+			var lb logBuffer
+			kc.lg = log.New(&lb)
+			fg := &fakeGroup{consume: func(call int32) error {
+				if call == calls {
+					kc.cf()
+					return nil
+				}
+				if tt.join {
+					kc.Setup(&fakeSession{memberID: `member-1`})
+				}
+				time.Sleep(5 * kc.retryMax)
+				return sarama.ErrOutOfBrokers
+			}}
+			var wg sync.WaitGroup
+			wg.Add(1)
+			kc.routine(fg, &wg)
+			wg.Wait()
+			require.EqualValues(t, calls, fg.calls.Load())
+			require.Equal(t, tt.logs, strings.Count(lb.String(), `will keep retrying`))
+		})
+	}
+}
+
+func TestRoutineCloseInterruptsRetryWait(t *testing.T) {
+	kc, _ := newTestConsumer(t, nil)
+	kc.retryMin, kc.retryMax = time.Hour, time.Hour
+	failed := make(chan struct{})
+	fg := &fakeGroup{consume: func(int32) error {
+		close(failed)
+		return sarama.ErrUnknownTopicOrPartition
+	}}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	done := make(chan struct{})
+	go func() {
+		kc.routine(fg, &wg)
+		close(done)
+	}()
+	<-failed
+	require.NoError(t, kc.Close())
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("routine did not exit when closed during a retry wait")
+	}
+	require.EqualValues(t, 1, fg.calls.Load())
+	require.True(t, fg.closed.Load())
+}
+
+func TestRoutineShutdownIsBounded(t *testing.T) {
+	// sarama can block for minutes on unreachable brokers without checking our context
+	tests := []struct {
+		name         string
+		blockConsume bool
+		blockClose   bool
+	}{
+		{name: `consume ignores cancellation`, blockConsume: true},
+		{name: `close hangs`, blockClose: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kc, _ := newTestConsumer(t, nil)
+			kc.closeWait = 50 * time.Millisecond
+			release := make(chan struct{})
+			defer close(release)
+			consuming := make(chan struct{})
+			fg := &fakeGroup{
+				consume: func(int32) error {
+					close(consuming)
+					if tt.blockConsume {
+						<-release
+					} else {
+						<-kc.ctx.Done()
+					}
+					return nil
+				},
+				onClose: func() {
+					if tt.blockClose {
+						<-release
+					}
+				},
+			}
+			clsrs := newClosers()
+			wg := clsrs.add(kc)
+			wg.Add(1)
+			go kc.routine(fg, wg)
+			<-consuming
+
+			done := make(chan error, 1)
+			go func() { done <- clsrs.Close() }()
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("shutdown hung on a blocked consumer")
+			}
+			require.False(t, fg.closed.Load())
+		})
+	}
+}
+
+// blockingWriter stalls every write until release is closed, like an indexer that is slow to ack
+type blockingWriter struct {
+	*fakeWriter
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (bw *blockingWriter) WriteEntryContext(ctx context.Context, e *entry.Entry) error {
+	close(bw.writing)
+	<-bw.release
+	return bw.fakeWriter.WriteEntryContext(context.Background(), e)
+}
+
+func TestRoutineWaitsForInFlightWrite(t *testing.T) {
+	kc, fw := newTestConsumer(t, func(c *consumerCfg) { c.batchSize = 1 })
+	kc.closeWait = 20 * time.Millisecond
+	bw := &blockingWriter{fakeWriter: fw, writing: make(chan struct{}), release: make(chan struct{})}
+	kc.pproc = processors.NewProcessorSet(bw)
+
+	// a second message is ready, but it must not be consumed after the shutdown
+	ts := time.Now()
+	msgs := []*sarama.ConsumerMessage{msgAt(ts, `a`), msgAt(ts, `b`)}
+	claim := &fakeClaim{topic: testTopic, ch: make(chan *sarama.ConsumerMessage, len(msgs))}
+	for _, m := range msgs {
+		claim.ch <- m
+	}
+	sess := &fakeSession{}
+	fg := &fakeGroup{consume: func(int32) error { return kc.ConsumeClaim(sess, claim) }}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	done := make(chan struct{})
+	go func() {
+		kc.routine(fg, &wg)
+		close(done)
+	}()
+	<-bw.writing
+	require.NoError(t, kc.Close())
+	select {
+	case <-done:
+		t.Error("routine abandoned a write that was still in flight")
+	case <-time.After(10 * kc.closeWait):
+	}
+	close(bw.release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("routine did not exit after the write finished")
+	}
+	require.Len(t, fw.entries(), 1)
+	require.Equal(t, msgs[:1], sess.markedMessages())
+}
+
+func TestConsumeClaimStopsWhenClosed(t *testing.T) {
+	// the claim channel stays open, as it can when the brokers are unreachable
+	claim := &fakeClaim{topic: testTopic, ch: make(chan *sarama.ConsumerMessage, 1)}
+
+	t.Run(`while idle`, func(t *testing.T) {
+		kc, _ := newTestConsumer(t, nil)
+		done := make(chan error, 1)
+		go func() { done <- kc.ConsumeClaim(&fakeSession{}, claim) }()
+		time.Sleep(20 * time.Millisecond)
+		require.NoError(t, kc.Close())
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("claim did not stop when the consumer was closed")
+		}
+	})
+	t.Run(`started after close`, func(t *testing.T) {
+		kc, fw := newTestConsumer(t, func(c *consumerCfg) { c.batchSize = 1 })
+		require.NoError(t, kc.Close())
+		claim.ch <- msgAt(time.Now(), `late`)
+		require.NoError(t, kc.ConsumeClaim(&fakeSession{}, claim))
+		require.Len(t, claim.ch, 1, "a late claim must not consume messages")
+		require.Empty(t, fw.entries())
+	})
+}
+
+func TestRoutineWaitsForCleanShutdown(t *testing.T) {
+	kc, _ := newTestConsumer(t, nil)
+	kc.closeWait = time.Minute
+	// a session needs a moment after cancellation to sync and commit, it must not be abandoned
+	fg := &fakeGroup{consume: func(int32) error {
+		kc.cf()
+		time.Sleep(50 * time.Millisecond)
+		return nil
+	}}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	kc.routine(fg, &wg)
+	wg.Wait()
+	require.True(t, fg.closed.Load(), "routine returned before the consumer group was closed")
+}
+
+func TestRoutineExitsOnClosedGroup(t *testing.T) {
+	kc, _ := newTestConsumer(t, nil)
+	fg := &fakeGroup{consume: func(int32) error { return sarama.ErrClosedConsumerGroup }}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	kc.routine(fg, &wg)
