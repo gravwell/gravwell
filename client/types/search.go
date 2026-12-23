@@ -362,7 +362,7 @@ type SearchSummary struct {
 	LastUpdate      time.Time        //last timestamp we saw (tells us where indexers are working)
 	Duration        time.Duration    //Amount of time required to complete the search
 	LaunchInfo      SearchLaunchInfo // information about how a search was launched
-	Import          ImportInfo       //information attached if this search is saved and from an external import
+	Upload          UploadInfo       //information attached if this search is saved and was uploaded from an archive
 	State           SearchState      // live in-memory lifecycle state of the search (active/attached/dormant/saving/pending)
 	AttachedClients int              // number of clients currently attached to this search
 	ItemCount       int64            //How many items have been stored
@@ -702,11 +702,11 @@ type RSFdgChannels struct {
 	Weight string
 }
 
-type ImportInfo struct {
-	Imported  bool
-	Time      time.Time //timestamp of when the results were imported
-	BatchName string    //potential import batch name
-	BatchInfo string    //potential import batch notes
+type UploadInfo struct {
+	Uploaded  bool
+	Time      time.Time //timestamp of when the results were uploaded
+	BatchName string    //potential upload batch name
+	BatchInfo string    //potential upload batch notes
 }
 
 type StatsUpdate struct {

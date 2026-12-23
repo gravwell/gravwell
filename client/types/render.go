@@ -78,7 +78,7 @@ const (
 	DownloadPCAP       string = `pcap`       //format as a full blown PCAP-NG file
 	DownloadLookupData string = `lookupdata` //GOB encoded table that can be passed back to the "lookup" module
 	DownloadIPExists   string = `ipexist`    //IPExist encoded bitblock (https://github.com/gravwell/ipexist)
-	DownloadArchive    string = `archive`    //a reimportable archive that is the complete renderer dataset
+	DownloadArchive    string = `archive`    //an archive of the complete renderer dataset that can be uploaded again
 
 	DownloadDataTypeString string = `string`
 	DownloadDataTypeSlice  string = `slice`

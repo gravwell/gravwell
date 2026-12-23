@@ -303,7 +303,7 @@ func TestExpandTildeNoHome(t *testing.T) {
 }
 
 // "bare tilde" reproduces the original bug report: entering an interactive path field
-// (e.g. `flows import`) and typing a lone "~" produced no suggestions at all.
+// (e.g. `flows upload`) and typing a lone "~" produced no suggestions at all.
 func TestTildeSuggestions(t *testing.T) {
 	home := generateDirectories(t)
 	t.Setenv("HOME", home)

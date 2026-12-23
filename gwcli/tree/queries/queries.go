@@ -54,7 +54,7 @@ func NewNav() *cobra.Command {
 			info(),
 			listAction(),
 			stop(),
-			importAction(),
+			uploadAction(),
 			save(),
 			background(),
 			delete(),
@@ -218,7 +218,7 @@ func stop() action.Pair {
 
 }
 
-func importAction() action.Pair {
+func uploadAction() action.Pair {
 	return scaffoldcreate.NewCreateAction("archived search",
 		map[string]scaffoldcreate.Field{
 			"path": scaffoldcreate.FieldPath("archived search", true),
@@ -230,11 +230,11 @@ func importAction() action.Pair {
 				return 0, "", err
 			}
 			defer clilog.CloseFile(f)
-			return 0, "", connection.Client.ImportSearch(f, 0)
+			return 0, "", connection.Client.UploadSearchArchive(f, 0)
 
 		},
 		scaffoldcreate.Options{
-			Use: "import",
+			Use: "upload",
 			Requirements: annotations.Requirements{
 				IPermissions: []types.Capability{types.SaveSearch, types.Search, types.SetSearchGroup},
 				XPermissions: []types.Capability{types.SaveSearch, types.Search, types.SetSearchGroup},
