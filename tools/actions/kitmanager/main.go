@@ -69,7 +69,7 @@ func main() {
 	switch cmd {
 	case `pull`:
 		// for pulls we need to make sure the kit exists
-		// now rip through each one looking for our kit ID
+		// now rip through each one looking for our kit build's unique ID
 		var kbr types.KitBuildRequest
 		for _, v := range kbrs {
 			if v.ID == kitId {
@@ -79,7 +79,7 @@ func main() {
 		}
 
 		if kbr.ID != kitId {
-			fatalf("Failed to find kit build with ID '%s'\n", kitId)
+			fatalf("Failed to find kit build with unique ID '%s', use the list command to find unique IDs (not the KitID)\n", kitId)
 		}
 
 		if err = pullKit(cli, kbr); err != nil {

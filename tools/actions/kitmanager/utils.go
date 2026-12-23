@@ -38,9 +38,12 @@ const (
 	envKitCtl          = `GRAVWELL_KITCTL`
 
 	commandsStr = `Available Commands:
-  list         List available kits
+  list         List available kit builds and their IDs
   pull         Pull a kit from a remote Gravwell instance
   push         Push a kit built from a local directory`
+
+	// a kit build has a unique ID and a KitID, make sure the user knows which one we want
+	kitIdHelp = `Unique ID of the kit build to pull, as shown by the list command (not the KitID, e.g. io.gravwell.gravwell)`
 )
 
 var (
@@ -59,7 +62,7 @@ var (
 
 	fHost            = flag.String("host", "", "URL of Gravwell system")
 	fToken           = flag.String("token", "", "Authentication token for Gravwell system")
-	fKitId           = flag.String("kit-id", "", "Kit ID")
+	fKitId           = flag.String("kit-id", "", kitIdHelp)
 	fKitDir          = flag.String("kit-dir", "", "Directory to store kits")
 	fKitCtl          = flag.String("kitctl", "", "Path to kitctl binary")
 	fKitGlobal       = flag.Bool("kit-global", false, "Set to true to deploy kits with global access")
@@ -121,7 +124,7 @@ func initVars(cmd string) (err error) {
 			err = errors.New("no authentication token provided")
 			return
 		} else if kitId == "" && cmd == `pull` {
-			err = errors.New("no kit ID provided")
+			err = errors.New("no unique ID provided for the kit build to pull, use the list command to find it")
 			return
 		}
 		if cmd != `list` && (kitDir == `` || kitCtl == ``) {
@@ -142,8 +145,8 @@ func initVars(cmd string) (err error) {
 				return
 			}
 		}
-		if kitId == "" {
-			if kitId, err = getStringFromStdin("Kit ID"); err != nil {
+		if kitId == "" && cmd == `pull` {
+			if kitId, err = getStringFromStdin("Unique ID of the kit build (not the KitID)"); err != nil {
 				return
 			}
 		}
@@ -270,9 +273,9 @@ func printKitList(kbrs []types.KitBuildRequest) {
 		fmt.Println("No kits found")
 		return
 	}
-	fmt.Printf("%-36s %-20s %-10s %-10s\n", "Kit ID", "Name", "Version", "Description")
+	fmt.Printf("%-36s %-30s %-20s %-11s %-10s\n", "Unique ID", "KitID", "Name", "Kit Version", "Description")
 	for _, kbr := range kbrs {
-		fmt.Printf("%-36s %-20s %-10d %-10s\n", kbr.ID, kbr.Name, kbr.Version, kbr.Description)
+		fmt.Printf("%-36s %-30s %-20s %-11d %-10s\n", kbr.ID, kbr.KitID, kbr.Name, kbr.KitVersion, kbr.Description)
 	}
 }
 
@@ -285,7 +288,7 @@ func usage() {
 	fmt.Println("Environment Variables:")
 	fmt.Printf("  %s\t\tGravwell host URL (-host)\n", envHost)
 	fmt.Printf("  %s\tGravwell API token (-token)\n", envToken)
-	fmt.Printf("  %s\tKit ID (-kit-id)\n", envKitId)
+	fmt.Printf("  %s\t%s (-kit-id)\n", envKitId, kitIdHelp)
 	fmt.Printf("  %s\tKit directory (-kit-dir)\n", envKitDir)
 	fmt.Printf("  %s\tSet to true to deploy kits with global access (-kit-global)\n", envKitGlobal)
 	fmt.Printf("  %s\tSet to true to deploy kits with global write access (-kit-write-global)\n", envKitWriteGlobal)
