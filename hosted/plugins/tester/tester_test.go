@@ -55,7 +55,17 @@ func TestConfig_Verify(t *testing.T) {
 			config: Config{
 				Interval: "-5s",
 			},
-			wantErr: false, // ParseDuration accepts negative, Verify doesn't check
+			wantErr: true, // below hosted.MinInterval
+		},
+		{
+			name:    "interval below the minimum",
+			config:  Config{Interval: "1ns"},
+			wantErr: true,
+		},
+		{
+			name:    "interval at the minimum",
+			config:  Config{Interval: "1ms"},
+			wantErr: false,
 		},
 	}
 
