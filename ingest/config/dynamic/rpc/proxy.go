@@ -148,11 +148,19 @@ func (pt *proxyTrust) clientAddr(r *http.Request, lgr *log.Logger) string {
 				chain = append(chain, parseAddrList(v)...)
 			}
 		}
-		// rightmost entry that is not one of our own proxies
+		// rightmost entry that is not one of our own proxies.  An entry that is not an
+		// address, "unknown" or an obfuscated identifier, ends the walk: everything to
+		// its left is no more trustworthy than it is, so walking past it would land on
+		// whatever the client prepended.  The hop that wrote it, the one to its right,
+		// is the most we know, so that is what is keyed.
+		prev := peer
 		for _, c := range slices.Backward(chain) {
-			if !pt.trusted(c) {
+			if !c.IsValid() {
+				return prev.String()
+			} else if !pt.trusted(c) {
 				return c.String()
 			}
+			prev = c
 		}
 		// every hop in the chain is ours, the leftmost is as far back as we can see
 		if len(chain) > 0 {
@@ -181,11 +189,16 @@ func hasForwardingHeader(r *http.Request) bool {
 }
 
 // parseAddrList splits a comma separated address list, as X-Forwarded-For carries.
+//
+// An entry that is not an address is kept as the zero Addr rather than dropped, so the
+// walk in clientAddr can stop at it instead of skipping over it.
 func parseAddrList(v string) (r []netip.Addr) {
 	for part := range strings.SplitSeq(v, `,`) {
-		if a, ok := parseAddrLoose(part); ok {
-			r = append(r, a)
+		if strings.TrimSpace(part) == `` {
+			continue // an empty header, or a stray comma, is not a hop
 		}
+		a, _ := parseAddrLoose(part)
+		r = append(r, a)
 	}
 	return
 }
@@ -200,9 +213,9 @@ func parseForwarded(v string) (r []netip.Addr) {
 			if !found || !strings.EqualFold(strings.TrimSpace(k), `for`) {
 				continue
 			}
-			if a, ok := parseAddrLoose(val); ok {
-				r = append(r, a)
-			}
+			// kept even when it is not an address, see parseAddrList
+			a, _ := parseAddrLoose(val)
+			r = append(r, a)
 		}
 	}
 	return
