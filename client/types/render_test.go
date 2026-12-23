@@ -65,8 +65,8 @@ func TestResultsRequestDecodeStatsOver(t *testing.T) {
 	require.False(t, over.Count.IsSet())
 }
 
-// A left-out Stats or Over is unset. Null is rejected, and so is an Over
-// with neither Width nor Count.
+// A left-out Stats or Over is unset. Null is rejected, and so are Stats
+// without operations and an Over with neither Width nor Count.
 func TestResultsRequestDecodeStatsPresence(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -76,8 +76,8 @@ func TestResultsRequestDecodeStatsPresence(t *testing.T) {
 		wantErr   error
 	}{
 		{name: "no Stats", body: `{"SID": "s"}`},
-		{name: "empty Stats", body: `{"SID": "s", "Stats": {}}`, wantStats: true},
-		{name: "empty Operations", body: `{"SID": "s", "Stats": {"Operations": []}}`, wantStats: true},
+		{name: "empty Stats", body: `{"SID": "s", "Stats": {}}`, wantErr: types.ErrResultsRequestStatsNeedsOperation},
+		{name: "empty Operations", body: `{"SID": "s", "Stats": {"Operations": []}}`, wantErr: types.ErrResultsRequestStatsNeedsOperation},
 		{name: "no Over", body: `{"SID": "s", "Stats": {"Operations": [{"Operation": "count"}]}}`, wantStats: true},
 		{name: "Over", body: `{"SID": "s", "Stats": {"Operations": [{"Operation": "count"}], "Over": {"Width": 30}}}`, wantStats: true, wantOver: true},
 		{name: "null Stats", body: `{"SID": "s", "Stats": null}`, wantErr: types.ErrNoNullOptional},

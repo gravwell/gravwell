@@ -429,7 +429,7 @@ func TestSessionClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer live.Close()
-	ctx, cf := context.WithTimeout(context.Background(), time.Nanosecond)
+	ctx, cf := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cf()
 	if err = live.Call(ctx, `echo`, echoArgs{}, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got %v, want a deadline error", err)

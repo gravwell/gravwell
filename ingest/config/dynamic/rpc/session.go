@@ -218,6 +218,8 @@ func (s *Session) Call(ctx context.Context, method string, params, result any) (
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	} else if err = ctx.Err(); err != nil {
+		return // the caller already gave up, so the peer never sees the request
 	}
 	var raw json.RawMessage
 	if params != nil {
