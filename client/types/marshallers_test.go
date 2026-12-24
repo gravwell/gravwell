@@ -388,30 +388,30 @@ func TestDeadCustomMarshalers(t *testing.T) {
 		{"LoggingLevels empty displays expected defaults", &types.LoggingLevels{},
 			`{"Levels":[],"Current":""}`},
 
-		{"WellInfo zero value defaults Tags and Shards to empty lists", types.WellInfo{},
-			`{"ID":"","Name":"","Tags":[],"Shards":[],"Fragmentation":0}`},
-		{"WellInfo populated fields all round trip, omitempty strings included when set", types.WellInfo{
+		{"WellInfo zero value sends every field, with Tags and Shards as empty lists", types.WellInfo{},
+			`{"ID":"","Name":"","Tags":[],"Shards":[],"Accelerator":"","Engine":"","Path":"","ColdPath":"","Fragmentation":0}`},
+		{"WellInfo populated fields all round trip, strings included when set", types.WellInfo{
 			ID: "id1", Name: "well1", Tags: []string{"tag1", "tag2"},
 			Shards:      []types.ShardInfo{{Name: "shard1"}},
 			Accelerator: "acc", Engine: "eng", Path: "/hot", ColdPath: "/cold", Fragmentation: 5,
-		}, `{"ID":"id1","Name":"well1","Tags":["tag1","tag2"],"Shards":[{"Name":"shard1","Start":"0001-01-01T00:00:00Z","End":"0001-01-01T00:00:00Z","Entries":0,"Size":0,"Stored":0,"Cold":false,"Fragmentation":0}],"Accelerator":"acc","Engine":"eng","Path":"/hot","ColdPath":"/cold","Fragmentation":5}`},
+		}, `{"ID":"id1","Name":"well1","Tags":["tag1","tag2"],"Shards":[{"Name":"shard1","Start":"0001-01-01T00:00:00Z","End":"0001-01-01T00:00:00Z","Entries":0,"Size":0,"Stored":0,"RemoteState":null,"Cold":false,"Fragmentation":0}],"Accelerator":"acc","Engine":"eng","Path":"/hot","ColdPath":"/cold","Fragmentation":5}`},
 		{"IndexerWellData zero value defaults Wells to empty list and Replicated to empty object", types.IndexerWellData{},
 			`{"UUID":"00000000-0000-0000-0000-000000000000","Wells":[],"Replicated":{}}`},
 		{"IndexerWellData populated Wells and Replicated round trip", types.IndexerWellData{
 			UUID: u, Wells: []types.WellInfo{{Name: "w1"}},
 			Replicated: map[uuid.UUID][]types.WellInfo{u: {{Name: "w2"}}},
-		}, `{"UUID":"11111111-1111-1111-1111-111111111111","Wells":[{"ID":"","Name":"w1","Tags":[],"Shards":[],"Fragmentation":0}],"Replicated":{"11111111-1111-1111-1111-111111111111":[{"ID":"","Name":"w2","Tags":[],"Shards":[],"Fragmentation":0}]}}`},
-		{"ShardInfo zero value RemoteState is omitted entirely, not marshaled as {}", types.ShardInfo{},
-			`{"Name":"","Start":"0001-01-01T00:00:00Z","End":"0001-01-01T00:00:00Z","Entries":0,"Size":0,"Stored":0,"Cold":false,"Fragmentation":0}`},
+		}, `{"UUID":"11111111-1111-1111-1111-111111111111","Wells":[{"ID":"","Name":"w1","Tags":[],"Shards":[],"Accelerator":"","Engine":"","Path":"","ColdPath":"","Fragmentation":0}],"Replicated":{"11111111-1111-1111-1111-111111111111":[{"ID":"","Name":"w2","Tags":[],"Shards":[],"Accelerator":"","Engine":"","Path":"","ColdPath":"","Fragmentation":0}]}}`},
+		{"ShardInfo zero value RemoteState is null", types.ShardInfo{},
+			`{"Name":"","Start":"0001-01-01T00:00:00Z","End":"0001-01-01T00:00:00Z","Entries":0,"Size":0,"Stored":0,"RemoteState":null,"Cold":false,"Fragmentation":0}`},
 		{"ShardInfo fully populated RemoteState is included", types.ShardInfo{
-			Name: "s1", RemoteState: types.ReplicationState{UUID: u, Entries: 10, Size: 100},
+			Name: "s1", RemoteState: types.NewNullable(types.ReplicationState{UUID: u, Entries: 10, Size: 100}),
 		}, `{"Name":"s1","Start":"0001-01-01T00:00:00Z","End":"0001-01-01T00:00:00Z","Entries":0,"Size":0,"Stored":0,"RemoteState":{"UUID":"11111111-1111-1111-1111-111111111111","Entries":10,"Size":100},"Cold":false,"Fragmentation":0}`},
-		{"ShardInfo RemoteState with only a UUID set still counts as non-empty", types.ShardInfo{
-			Name: "s2", RemoteState: types.ReplicationState{UUID: u},
+		{"ShardInfo RemoteState with only a UUID set is not null", types.ShardInfo{
+			Name: "s2", RemoteState: types.NewNullable(types.ReplicationState{UUID: u}),
 		}, `{"Name":"s2","Start":"0001-01-01T00:00:00Z","End":"0001-01-01T00:00:00Z","Entries":0,"Size":0,"Stored":0,"RemoteState":{"UUID":"11111111-1111-1111-1111-111111111111","Entries":0,"Size":0},"Cold":false,"Fragmentation":0}`},
 		{"ShardInfo timestamps beyond year 9999 are clamped to maxJsonTimestamp", types.ShardInfo{
 			Name: "s3", Start: farFuture, End: farFuture.Add(24 * time.Hour),
-		}, `{"Name":"s3","Start":"9999-12-12T23:59:59.000000099Z","End":"9999-12-12T23:59:59.000000099Z","Entries":0,"Size":0,"Stored":0,"Cold":false,"Fragmentation":0}`},
+		}, `{"Name":"s3","Start":"9999-12-12T23:59:59.000000099Z","End":"9999-12-12T23:59:59.000000099Z","Entries":0,"Size":0,"Stored":0,"RemoteState":null,"Cold":false,"Fragmentation":0}`},
 
 		{"ChartableValueSet zero value", types.ChartableValueSet{}, `{"Names":[],"Values":[]}`},
 		{"ChartableValueSet populated", types.ChartableValueSet{

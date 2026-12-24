@@ -32,19 +32,15 @@ type ReplicationState struct {
 	Size    uint64
 }
 
-func (rs ReplicationState) IsZero() bool {
-	return rs.Entries == 0 && rs.Size == 0 && rs.UUID == uuid.Nil
-}
-
 type ShardInfo struct {
 	Name        string
 	Start       time.Time
 	End         time.Time
-	Entries     uint64           //number of entries in the shard
-	Size        uint64           //raw size of data in the shard
-	Stored      uint64           //actual disk usage of the shard
-	RemoteState ReplicationState `json:",omitzero"`
-	Cold        bool             //true if the shard is in the code storage
+	Entries     uint64                     //number of entries in the shard
+	Size        uint64                     //raw size of data in the shard
+	Stored      uint64                     //actual disk usage of the shard
+	RemoteState Nullable[ReplicationState] // null if the shard has no replication state
+	Cold        bool                       //true if the shard is in the code storage
 	// a 0-100 value that indicates how fragmented a shard is, 0 is perfect 100 is really bad
 	Fragmentation uint
 }
@@ -68,10 +64,10 @@ type WellInfo struct {
 	Name        string
 	Tags        []string
 	Shards      []ShardInfo
-	Accelerator string `json:",omitempty"`
-	Engine      string `json:",omitempty"`
-	Path        string `json:",omitempty"` //hot storage location
-	ColdPath    string `json:",omitempty"` //cold storage location
+	Accelerator string // empty if the well has none
+	Engine      string // empty if the well has none
+	Path        string // hot storage location, empty for a replicated well
+	ColdPath    string // cold storage location, empty if there is none and for a replicated well
 	// a 0-100 value that indicates how fragmented a shard is, 0 is perfect 100 is really bad
 	// for the well this is the mean fragmentation of all shards in the well
 	Fragmentation uint

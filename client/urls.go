@@ -39,7 +39,7 @@ const (
 	STATS_INDEXERS_URL                    = `/api/stats/indexers`
 	STATS_INGESTERS_URL                   = `/api/stats/ingesters`
 	STATS_INGESTER_TAIL_URL               = `/api/stats/ingester-tail`
-	STATS_WELLSTATS_URL                   = `/api/stats/wellStats`
+	STATS_WELLS_URL                       = `/api/stats/wells`
 	STATS_SEARCH_QUEUE_URL                = `/api/stats/search-queue`
 	STATS_INDEXER_STORAGE_URL             = `/api/stats/indexer-storage`
 	INDEXERS_ID_WELLS_URL                 = `/api/indexers/%s/wells`
@@ -444,8 +444,8 @@ func indexersUrl() string {
 	return INDEXERS_URL
 }
 
-func statsWellstatsUrl() string {
-	return STATS_WELLSTATS_URL
+func statsWellsUrl() string {
+	return STATS_WELLS_URL
 }
 
 func statsSearchQueueUrl() string {
