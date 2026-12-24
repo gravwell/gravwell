@@ -375,7 +375,7 @@ func (c *Client) GetMailConfig() (mc types.UserMailConfig, err error) {
 // GetWellData returns information about the storage wells on the indexers.
 // The return value is a map of indexer name strings to IndexerWellData objects.
 func (c *Client) GetWellData() (mp map[string]types.IndexerWellData, err error) {
-	err = c.getStaticURL(statsWellstatsUrl(), &mp)
+	err = c.getStaticURL(statsWellsUrl(), &mp)
 	return
 }
 
