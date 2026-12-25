@@ -12,11 +12,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 
 	// Embed tzdata so that we don't rely on potentially broken timezone DBs on the host
@@ -62,6 +64,9 @@ func main() {
 	case "import":
 		// Merge in the contents of another kit file
 		importKit(args[1:])
+	case "remove":
+		// Remove an item from the kit in the current directory
+		removeItem(args[1:])
 	case "info":
 		// Information about the kit in the current directory
 		kitInfo(args[1:])
@@ -92,6 +97,7 @@ func help(args []string) {
 	fmt.Println("	unpack <input file>: unpack a kit into the current directory")
 	fmt.Println("	pack <output file>: pack the current directory into a kit file")
 	fmt.Println("	import <input file>: include the contents of another kit into the already-unpacked kit in the current directory")
+	fmt.Println("	remove <type> <id>: remove an item from the kit in the current directory and delete its files")
 	fmt.Println("	info: prints information about the kit in the current directory")
 	fmt.Println("	init: starts a new kit from scratch in the current directory")
 	fmt.Println("	dep list: list the current kit's dependencies")
@@ -373,6 +379,7 @@ func packKit(args []string) {
 		Version:      mf.Version,
 		Name:         mf.Name,
 		Description:  mf.Desc,
+		Readme:       mf.Readme,
 		ID:           mf.ID,
 		MinVersion:   mf.MinVersion,
 		MaxVersion:   mf.MaxVersion,
@@ -650,6 +657,160 @@ macroLoop:
 	if err := writeManifest(mf); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func removeItem(args []string) {
+	// Check args
+	if len(args) != 2 || args[1] == `` {
+		log.Fatalf("Usage: kitctl remove <type> <id>")
+	}
+	if err := removeKitItem(types.KitAssetType(args[0]), args[1]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// removeKitItem takes an item out of the MANIFEST and deletes its files. It
+// changes nothing unless the item is found and is safe to remove.
+func removeKitItem(tp types.KitAssetType, id string) error {
+	if !tp.Valid() {
+		return fmt.Errorf("Unknown item type %v", tp)
+	}
+	mf, err := readManifest()
+	if err != nil {
+		return err
+	}
+	idxs, err := findItems(mf.Items, tp, id)
+	if err != nil {
+		return err
+	}
+	removed, kept := []types.KitItem{}, []types.KitItem{}
+	for i, itm := range mf.Items {
+		if slices.Contains(idxs, i) {
+			removed = append(removed, itm)
+		} else {
+			kept = append(kept, itm)
+		}
+	}
+
+	// Going through an os.Root means a symlink can't lead us out of the kit
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return fmt.Errorf("Could not open kit directory: %v", err)
+	}
+	defer root.Close()
+
+	// Items can share files, e.g. scheduled searches and flows with the same
+	// ID, or names which differ only in case on a case-insensitive filesystem.
+	var keptPaths []string
+	for _, itm := range kept {
+		if paths, err := itemPaths(itm); err == nil {
+			keptPaths = append(keptPaths, paths...)
+		}
+	}
+	inUse := func(p string, fi os.FileInfo) bool {
+		return slices.ContainsFunc(keptPaths, func(k string) bool {
+			if !strings.EqualFold(k, p) {
+				return false
+			}
+			kfi, err := root.Lstat(k)
+			return err == nil && os.SameFile(kfi, fi)
+		})
+	}
+	var toDelete, shared []string
+	for _, itm := range removed {
+		paths, err := itemPaths(itm)
+		if err != nil {
+			return fmt.Errorf("Could not remove %v %v: %v", tp, id, err)
+		}
+		for _, p := range paths {
+			fi, err := root.Lstat(p)
+			if os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return fmt.Errorf("Could not remove %v %v: %v", tp, id, err)
+			}
+			if inUse(p, fi) {
+				shared = append(shared, p)
+			} else if !slices.Contains(toDelete, p) {
+				toDelete = append(toDelete, p)
+			}
+		}
+	}
+
+	// Packing fails if one of these refers to a file which isn't in the kit
+	if tp == types.KitAssetFile {
+		switch removed[0].ID {
+		case mf.Icon:
+			return fmt.Errorf("Cannot remove file %v, it is the kit's Icon. Change Icon in MANIFEST first", id)
+		case mf.Cover:
+			return fmt.Errorf("Cannot remove file %v, it is the kit's Cover. Change Cover in MANIFEST first", id)
+		case mf.Banner:
+			return fmt.Errorf("Cannot remove file %v, it is the kit's Banner. Change Banner in MANIFEST first", id)
+		}
+	}
+
+	// Write the manifest first: if deleting fails, there may be stray files
+	// but the manifest never refers to missing ones.
+	mf.Items = kept
+	if err := writeManifest(mf); err != nil {
+		return err
+	}
+	for _, itm := range removed {
+		log.Printf("Removed %v %v (ID %v) from MANIFEST", itm.Type, itm.Name, itm.ID)
+	}
+	if len(toDelete) == 0 && len(shared) == 0 {
+		log.Printf("Its files were already gone")
+	}
+	for _, p := range shared {
+		log.Printf("Kept %v, another item uses it", p)
+	}
+
+	// An agent is a directory, everything else is plain files
+	del := root.Remove
+	if tp == types.KitAssetAgent {
+		del = root.RemoveAll
+	}
+	var errs []error
+	for _, p := range toDelete {
+		if err := del(p); err == nil {
+			log.Printf("Deleted %v", p)
+		} else if !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("Could not delete all files, delete them by hand: %v", errors.Join(errs...))
+	}
+	return nil
+}
+
+// findItems returns the indexes of the items with the given type and ID. IDs
+// should be unique, but importing a renamed item can leave two entries for it.
+// If there is no such ID, id may be the name of exactly one item, because names
+// are what the info command prints.
+func findItems(items []types.KitItem, tp types.KitAssetType, id string) ([]int, error) {
+	var byID, byName []int
+	var ids []string
+	for i, itm := range items {
+		if itm.Type != tp {
+			continue
+		}
+		if itm.ID == id {
+			byID = append(byID, i)
+		}
+		if itm.Name == id {
+			byName = append(byName, i)
+			ids = append(ids, itm.ID)
+		}
+	}
+	if len(byID) > 0 {
+		return byID, nil
+	} else if len(byName) == 0 {
+		return nil, fmt.Errorf("No %v with ID or name %v in the kit", tp, id)
+	} else if len(byName) > 1 {
+		return nil, fmt.Errorf("More than one %v is named %v, use one of these IDs instead: %v", tp, id, strings.Join(ids, ", "))
+	}
+	return byName, nil
 }
 
 func unpackKit(args []string) {

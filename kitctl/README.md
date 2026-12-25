@@ -12,6 +12,7 @@ The commands are:
 
 * `unpack`: unpack a kit file
 * `pack`: pack the kit into a file
+* `remove`: remove an item from the kit
 * `info`: print information about the kit
 * `init`: start a new kit from scratch
 * `configmacro`: manage config macros
@@ -40,6 +41,19 @@ Under `agent`, each AI agent is a directory named by its ID holding `metadata.js
 To pack a kit from the current directory, run `kitctl pack` and give it the desired output filename:
 
 	; kitctl pack /tmp/mykit.kit
+
+## Remove an Item
+
+To remove an item from the kit in the current directory, run `kitctl remove` and give it the type and ID of the item. This takes the item out of `MANIFEST` and deletes its files:
+
+	; kitctl remove playbook c6032ccd-790e-4361-ab10-1620b6d98272
+	2026/12/23 15:04:05 Removed playbook IPMI Overview (ID c6032ccd-790e-4361-ab10-1620b6d98272) from MANIFEST
+	2026/12/23 15:04:05 Deleted playbook/c6032ccd-790e-4361-ab10-1620b6d98272.meta
+	2026/12/23 15:04:05 Deleted playbook/c6032ccd-790e-4361-ab10-1620b6d98272.body
+
+The types are the ones shown by `kitctl info`. The item's name also works in place of the ID, as long as no other item of that type has the same name.
+
+A file which is the kit's icon, cover or banner cannot be removed until `Icon`, `Cover` or `Banner` in `MANIFEST` is changed. To remove config macros or dependencies, use `configmacro del` or `dep del`.
 
 ## Get Kit Info
 
