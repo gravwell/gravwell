@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"encoding/hex"
 
@@ -688,6 +689,63 @@ func genericRead(dir string, itm types.KitItem, obj any) (err error) {
 	}
 	if err = json.Unmarshal(bts, obj); err != nil {
 		return
+	}
+	return
+}
+
+/**************************************************************************
+ * Paths
+ **************************************************************************/
+
+// itemPaths returns the paths the write functions above use for itm, relative
+// to the kit directory. Some may not exist, e.g. a scheduled search which runs
+// a saved query has no .search file. The path of an agent is a directory.
+func itemPaths(itm types.KitItem) (paths []string, err error) {
+	dir, name := string(itm.Type), itm.ID
+	exts := []string{".meta"}
+	switch itm.Type {
+	case types.KitAssetResource:
+		name = itm.Name
+		exts = append(exts, ".contents")
+	case types.KitAssetMacro:
+		name = itm.Name
+		exts = append(exts, ".expansion")
+	case types.KitAssetFile:
+		exts = append(exts, ".contents")
+	case types.KitAssetSavedQuery:
+		dir = "searchlibrary"
+		exts = append(exts, ".query")
+	case types.KitAssetAX:
+		dir = "autoextractor"
+		exts = append(exts, ".params", ".args")
+	case types.KitAssetTemplate:
+		exts = append(exts, ".query")
+	case types.KitAssetAgent:
+		exts = []string{""}
+	case types.KitAssetAgentSkill:
+		dir = "skill"
+		exts = append(exts, ".body")
+	case types.KitAssetPlaybook:
+		exts = append(exts, ".body")
+	case types.KitAssetScheduledSearch:
+		dir = "scheduled"
+		exts = append(exts, ".search")
+	case types.KitAssetScheduledScript:
+		dir = "scheduled"
+		exts = append(exts, ".script")
+	case types.KitAssetFlow:
+		dir = "scheduled"
+		exts = append(exts, ".flow")
+	case types.KitAssetDashboard, types.KitAssetActionable, types.KitAssetAlert, types.KitAssetLicense:
+	default:
+		return nil, fmt.Errorf("unknown item type %v", itm.Type)
+	}
+	// The name comes from MANIFEST, don't let it point at anything but this item
+	if name == "" || name == "." || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+		return nil, fmt.Errorf("%q is not safe to use as a file name", name)
+	}
+	for _, ext := range exts {
+		paths = append(paths, filepath.Join(dir, name+ext))
 	}
 	return
 }

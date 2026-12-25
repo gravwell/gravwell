@@ -11,6 +11,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/gravwell/gravwell/v4/client/types"
@@ -130,5 +131,59 @@ func TestLicensePackUnpackRoundTrip(t *testing.T) {
 	}
 	if string(got) != text {
 		t.Fatalf("got license %q, want %q", got, text)
+	}
+}
+
+// tests that everything in the MANIFEST but the item hashes and details, which
+// pack sets from the item files, is the same after a pack and unpack.
+func TestManifestPackUnpackRoundTrip(t *testing.T) {
+	src := t.TempDir()
+	t.Chdir(src)
+	want := kits.Manifest{
+		ID:         "io.test",
+		Name:       "test",
+		Desc:       "a test kit",
+		Readme:     "# Test\n\nHow to use this kit.",
+		Version:    7,
+		MinVersion: types.CanonicalVersion{Major: 5, Minor: 1, Point: 2},
+		MaxVersion: types.CanonicalVersion{Major: 6, Minor: 3, Point: 4},
+		Icon:       "icon-id",
+		Banner:     "banner-id",
+		Cover:      "cover-id",
+		Items: []types.KitItem{
+			{Name: "icon", Description: "an icon", ID: "icon-id", Type: types.KitAssetFile, Tags: []string{"a"}},
+			{Name: "banner", ID: "banner-id", Type: types.KitAssetFile, Tags: []string{}},
+			{Name: "cover", ID: "cover-id", Type: types.KitAssetFile, Tags: []string{}},
+		},
+		Dependencies: []types.KitDependency{{KitID: "io.dep", MinVersion: 2}},
+		ConfigMacros: []types.KitConfigMacro{{MacroName: "FOO", Description: "a macro", DefaultValue: "x", Type: "TAG"}},
+	}
+	if err := writeManifest(want); err != nil {
+		t.Fatal(err)
+	}
+	for _, itm := range want.Items {
+		if err := writeFile(src, kits.PackedFile{ID: itm.ID, Name: itm.Name, Data: []byte("x"), Size: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kit := filepath.Join(t.TempDir(), "out.kit")
+	packKit([]string{kit})
+
+	t.Chdir(t.TempDir())
+	unpackKit([]string{kit})
+	got, err := readManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range got.Items {
+		got.Items[i].Hash = ""
+	}
+	g, w := reflect.ValueOf(got), reflect.ValueOf(want)
+	for i := range w.NumField() {
+		if name := w.Type().Field(i).Name; w.Field(i).IsZero() {
+			t.Errorf("%v is not set, so it is not tested", name)
+		} else if !reflect.DeepEqual(g.Field(i).Interface(), w.Field(i).Interface()) {
+			t.Errorf("got %v %+v, want %+v", name, g.Field(i), w.Field(i))
+		}
 	}
 }
