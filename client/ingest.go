@@ -16,8 +16,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"slices"
 
 	"github.com/gravwell/gravwell/v4/client/types"
+	"github.com/gravwell/gravwell/v4/ingest/entry"
 )
 
 // TestIngest returns whether or not this client is allowed to ingest data
@@ -28,8 +30,14 @@ func (c *Client) TestIngest() (err error) {
 
 // IngestEntries takes an array of entries and uploads them to the webserver, which
 // will then distribute them out to its indexers.
-// Returns the number of ingested entries and any error.
+//
+// Enumerated values without a typed RawValue are sent as strings using Value.
+// If one of those cannot be sent, such as when Value is too large, an error is returned and nothing is ingested.
 func (c *Client) IngestEntries(entries []types.StringTagEntry) error {
+	entries, err := fillRawValues(entries)
+	if err != nil {
+		return err
+	}
 	// IngestEntries now just wraps ingest, because that's a more advanced API
 	// and doesn't have memory restrictions
 	cb := func(wtr io.Writer) error {
@@ -42,15 +50,46 @@ func (c *Client) IngestEntries(entries []types.StringTagEntry) error {
 		}
 		return nil
 	}
-	_, err := c.ingest(cb, "", "", "reimport", false, false)
+	_, err = c.ingest(cb, "", "", "reimport", false, false)
 	return err
+}
+
+// fillRawValues returns a copy of entries where every enumerated value has a typed RawValue,
+// because the server drops the ones that do not. The provided entries are not modified.
+func fillRawValues(entries []types.StringTagEntry) ([]types.StringTagEntry, error) {
+	entries = slices.Clone(entries)
+	for i := range entries {
+		evs := slices.Clone(entries[i].Enumerated)
+		for j := range evs {
+			if evs[j].RawValue.Type != 0 {
+				continue // already typed, leave it alone
+			} else if evs[j].Value == "" && len(evs[j].RawValue.Data) > 0 {
+				return nil, fmt.Errorf("entry %d enumerated value %q has raw data but no type", i, evs[j].Name)
+			}
+			ev, err := entry.NewEnumeratedValue(evs[j].Name, evs[j].Value)
+			if err != nil {
+				return nil, fmt.Errorf("entry %d has a bad enumerated value %q: %w", i, evs[j].Name, err)
+			}
+			evs[j].RawValue = types.RawEnumeratedValue{
+				Type: uint16(ev.TypeID()),
+				Data: ev.ValueBuff(),
+			}
+		}
+		entries[i].Enumerated = evs
+	}
+	return entries, nil
 }
 
 // IngestInternal is used to perform ingest on internal logs for external components.
 // Things like the searchagent and other drone controllers can use this to get their
 // internal logs into the the gravwell tag without an ingest connection.
 // This API requires admin status.
+// Enumerated values are handled the same way as in IngestEntries.
 func (c *Client) IngestInternal(entries []types.StringTagEntry) error {
+	entries, err := fillRawValues(entries)
+	if err != nil {
+		return err
+	}
 	return c.putStaticURL(INGEST_INTERNAL_URL, entries)
 }
 
