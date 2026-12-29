@@ -9,6 +9,8 @@
 package processors
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,6 +204,135 @@ func TestRemoteAssembler(t *testing.T) {
 	//force a purge
 	if purgeSet = mpa.flush(true); purgeSet != nil {
 		t.Fatal("got values out after a forced purge on empty")
+	}
+}
+
+// testMultipart builds a single part of a multipart message.
+func testMultipart(id uint32, total, seq uint16, body string) remoteISE {
+	return remoteISE{
+		remoteISEHeaderSource: remoteISEHeaderSource{host: `host`, cat: `cat`, id: id},
+		total:                 total,
+		seq:                   seq,
+		body:                  body,
+	}
+}
+
+func TestCiscoISECloseNoReassembly(t *testing.T) {
+	//reassembly is off by default, closing must still work
+	p, err := NewCiscoISEProcessor(CiscoISEConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := NewProcessorSet(nil)
+	pr.AddProcessor(p)
+	if err := pr.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAssemblerPartMemory(t *testing.T) {
+	const count = 8
+	const maxPerSequence = 64 * 1024
+	mpa := newMultipartAssembler(0, 0)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := range uint32(count) {
+		if _, ejected, bad := mpa.add(testMultipart(i, 65535, 0, `x`), nil); ejected || bad {
+			t.Fatalf("invalid result on first part: ejected %v bad %v", ejected, bad)
+		}
+	}
+	runtime.ReadMemStats(&after)
+
+	//memory should follow the parts that arrived, not the number of parts still expected
+	if used := after.TotalAlloc - before.TotalAlloc; used > count*maxPerSequence {
+		t.Fatalf("allocated %d bytes for %d single part sequences, expected at most %d", used, count, count*maxPerSequence)
+	}
+}
+
+func TestAssemblerJoinMemory(t *testing.T) {
+	const parts = 1024
+	const maxAlloc = 4 * 1024 * 1024
+	body := strings.Repeat(`x`, 64)
+	mpa := newMultipartAssembler(0, 0)
+	for i := range uint16(parts - 1) {
+		mpa.add(testMultipart(1, parts, i, body), nil)
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res, ejected, _ := mpa.add(testMultipart(1, parts, parts-1, body), nil)
+	runtime.ReadMemStats(&after)
+	if !ejected || len(res.output) != parts*len(body) {
+		t.Fatalf("invalid result: ejected %v with %d bytes", ejected, len(res.output))
+	}
+
+	//joining should not copy the whole output again for every part
+	if used := after.TotalAlloc - before.TotalAlloc; used > maxAlloc {
+		t.Fatalf("allocated %d bytes to join %d bytes, expected at most %d", used, len(res.output), maxAlloc)
+	}
+}
+
+func TestAssemblerPartOrder(t *testing.T) {
+	mpa := newMultipartAssembler(0, 0)
+	parts := []string{`a`, `bb`, `ccc`, `dddd`}
+
+	//parts can arrive in any order, the result is always in sequence order
+	for i, seq := range []uint16{2, 0, 3, 1} {
+		res, ejected, bad := mpa.add(testMultipart(1, 4, seq, parts[seq]), nil)
+		if bad {
+			t.Fatalf("part %d rejected", seq)
+		} else if ejected != (i == len(parts)-1) {
+			t.Fatalf("invalid eject state %v after %d parts", ejected, i+1)
+		} else if ejected && res.output != `abbcccdddd` {
+			t.Fatalf("invalid merged output %q", res.output)
+		}
+	}
+	if len(mpa.tracker) != 0 || mpa.total != 0 {
+		t.Fatalf("completed sequence left %d items and %d bytes", len(mpa.tracker), mpa.total)
+	}
+
+	//a part outside of the sequence is rejected and does not change the size
+	mpa.add(testMultipart(2, 4, 0, `a`), nil)
+	size := mpa.total
+	if _, _, bad := mpa.add(testMultipart(2, 4, 4, `e`), nil); !bad {
+		t.Fatal("part outside of the sequence was not rejected")
+	} else if mpa.total != size {
+		t.Fatalf("rejected part changed the size: %d != %d", mpa.total, size)
+	}
+}
+
+func TestAssemblerSizeEject(t *testing.T) {
+	const hdr = uint64(len(`host`) + len(`cat`))
+	mpa := newMultipartAssembler(32, 0)
+
+	//an incomplete sequence that will be the oldest, with a gap where part 1 should be
+	mpa.add(testMultipart(1, 4, 2, `cccc`), nil)
+	mpa.add(testMultipart(1, 4, 0, `aaaa`), nil)
+	if want := hdr + 8; mpa.total != want {
+		t.Fatalf("invalid size %d != %d", mpa.total, want)
+	} else if mpa.shouldFlush() {
+		t.Fatal("flush is set while under the maximum size")
+	}
+	for _, v := range mpa.tracker {
+		v.last = v.last.Add(-1 * time.Minute)
+	}
+
+	//go over the maximum size, only the oldest is ejected and its size goes with it
+	mpa.add(testMultipart(2, 4, 0, `0123456789abcdef`), nil)
+	if !mpa.shouldFlush() {
+		t.Fatal("flush is not set while over the maximum size")
+	}
+	if out := mpa.flush(false); len(out) != 1 || out[0].output != `aaaacccc` {
+		t.Fatalf("invalid ejected set %+v", out)
+	} else if want := hdr + 16; mpa.total != want {
+		t.Fatalf("invalid size after eject %d != %d", mpa.total, want)
+	}
+
+	if out := mpa.flush(true); len(out) != 1 || out[0].output != `0123456789abcdef` {
+		t.Fatalf("invalid flushed set %+v", out)
+	} else if len(mpa.tracker) != 0 || mpa.total != 0 {
+		t.Fatalf("flush left %d items and %d bytes", len(mpa.tracker), mpa.total)
 	}
 }
 
