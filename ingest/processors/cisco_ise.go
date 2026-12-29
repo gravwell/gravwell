@@ -13,7 +13,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -238,6 +240,9 @@ func (p *CiscoISE) processReassemble(ent *entry.Entry) (r *entry.Entry, err erro
 }
 
 func (p *CiscoISE) flush(force bool) (ents []*entry.Entry) {
+	if p.ma == nil {
+		return // not re-assembling, nothing is held
+	}
 	if outputs := p.ma.flush(force); len(outputs) > 0 {
 		for _, out := range outputs {
 			if rent, ok := out.meta.(*entry.Entry); ok {
@@ -373,7 +378,7 @@ type messageSequence struct {
 	size   uint64
 	total  uint16
 	curr   uint16
-	bodies []string
+	bodies map[uint16]string //only the parts that have arrived, keyed by part number
 	last   time.Time
 	meta   interface{}
 }
@@ -383,14 +388,12 @@ func newMessageSequence(msg remoteISE, meta interface{}) (ms *messageSequence, o
 	if msg.total == 0 || msg.seq >= msg.total {
 		return // this is bad mmmkay
 	}
-	bodies := make([]string, msg.total)
-	bodies[msg.seq] = msg.body
 	ms = &messageSequence{
 		remoteISEHeaderSource: msg.remoteISEHeaderSource,
 		total:                 msg.total,
 		curr:                  1, //we got the first one
 		size:                  uint64(len(msg.body) + len(msg.host) + len(msg.cat)),
-		bodies:                bodies,
+		bodies:                map[uint16]string{msg.seq: msg.body},
 		last:                  time.Now(),
 		meta:                  meta,
 	}
@@ -402,7 +405,7 @@ func newMessageSequence(msg remoteISE, meta interface{}) (ms *messageSequence, o
 // we return done==true if this is the final message and this is ready to be finalized
 // if we get a remote message with an ID that doesn't make sense, we return bad==true
 func (ms *messageSequence) add(msg remoteISE) (done, bad bool) {
-	if msg.seq >= uint16(len(ms.bodies)) {
+	if msg.seq >= ms.total {
 		//bad index, just reject it
 		bad = true
 		return
@@ -410,7 +413,7 @@ func (ms *messageSequence) add(msg remoteISE) (done, bad bool) {
 	ms.bodies[msg.seq] = msg.body
 	ms.curr += 1
 	ms.size += uint64(len(msg.body))
-	if ms.curr == uint16(len(ms.bodies)) {
+	if ms.curr == ms.total {
 		//we got them all
 		done = true
 	} else {
@@ -421,9 +424,11 @@ func (ms *messageSequence) add(msg remoteISE) (done, bad bool) {
 }
 
 func (ms *messageSequence) finalize() (msr messageSequenceResult) {
-	for i := range ms.bodies {
-		msr.output += ms.bodies[i]
+	var sb strings.Builder
+	for _, seq := range slices.Sorted(maps.Keys(ms.bodies)) {
+		sb.WriteString(ms.bodies[seq])
 	}
+	msr.output = sb.String()
 	msr.meta = ms.meta
 	return
 }
