@@ -15,10 +15,15 @@ import (
 	"io"
 	"net"
 	"os"
+	"time"
 
 	"github.com/gravwell/gravwell/v3/ingest/log"
 	"github.com/gravwell/gravwell/v3/timegrinder"
+	"golang.org/x/time/rate"
 )
+
+// udpWarnInterval is the minimum time between warnings about entries a UDP listener could not process.
+const udpWarnInterval = time.Minute
 
 func lineConnHandlerTCP(c net.Conn, cfg handlerConfig) {
 	// the caller (handleConn) owns the connection: it closes it and does the
@@ -130,6 +135,7 @@ func lineConnHandlerUDP(c *net.UDPConn, cfg handlerConfig) {
 		}
 	}
 
+	warnLimit := rate.Sometimes{Interval: udpWarnInterval}
 	for {
 		var rip net.IP
 		n, raddr, err := c.ReadFromUDP(buff)
@@ -158,10 +164,18 @@ func lineConnHandlerUDP(c *net.UDPConn, cfg handlerConfig) {
 				continue
 			}
 			//because we are using and reusing a local buffer, we have to copy the bytes when handing in
-			if ent, err := handleLog(append([]byte(nil), ln...), rip, cfg.ignoreTimestamps, cfg.tag, tg); err != nil {
-				return
-			} else if err = cfg.proc.ProcessContext(ent, cfg.ctx); err != nil {
-				return
+			ent, err := handleLog(append([]byte(nil), ln...), rip, cfg.ignoreTimestamps, cfg.tag, tg)
+			if err == nil {
+				err = cfg.proc.ProcessContext(ent, cfg.ctx)
+			}
+			if err != nil {
+				if cfg.ctx.Err() != nil {
+					return // shutting down
+				}
+				// every sender shares this socket, so skip the line and keep listening
+				warnLimit.Do(func() {
+					lg.Warn("Failed to process entry", log.KV("listener", cfg.name), log.KV("address", raddr), log.KVErr(err))
+				})
 			}
 		}
 	}
