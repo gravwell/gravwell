@@ -265,7 +265,7 @@ func jsonAcceptorUDP(conn *net.UDPConn, id int, igst *ingest.IngestMuxer, cfg js
 			rip = cfg.src
 		}
 		// get a local logger up that will always add some more info
-		handleJSONStream(bytes.NewReader(buff[0:]), cfg, rip, tg, ll)
+		handleJSONStream(bytes.NewReader(buff[:n]), cfg, rip, tg, ll)
 	}
 
 }
@@ -332,6 +332,8 @@ func jsonConnHandler(c net.Conn, cfg jsonHandlerConfig, igst *ingest.IngestMuxer
 
 	if err := handleJSONStream(c, cfg, rip, tg, ll); err != nil {
 		ll.Error("JSON Stream handler error", log.KVErr(err))
+	} else {
+		ll.Info("client disconnected")
 	}
 }
 
@@ -355,7 +357,6 @@ consumerLoop:
 			if errors.Is(err, utils.ErrOversizedObject) {
 				ll.Error("oversized json object", log.KV("remoteaddress", rip), log.KV("max-size", cfg.maxObjectSize))
 			} else if errors.Is(err, io.EOF) {
-				ll.Info("client disconnected")
 				break consumerLoop //break out of the main loop
 			} else {
 				//just a plain old error
