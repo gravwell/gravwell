@@ -836,12 +836,26 @@ func (ew *EntryWriter) SendIngesterAPIVersion() (err error) {
 	return
 }
 
+// checkIdentity returns ErrOversizedIdentity if any of the ingester ID strings is
+// longer than EntryReader.SetupConnection will accept.
+func checkIdentity(name, version, id string) error {
+	for _, v := range []string{name, version, id} {
+		if len(v) > int(maxIngesterInfoSize) {
+			return ErrOversizedIdentity
+		}
+	}
+	return nil
+}
+
 func (ew *EntryWriter) IdentifyIngester(name string, version string, id string) (err error) {
 	ew.mtx.Lock()
 	defer ew.mtx.Unlock()
 
 	if ew.serverVersion < MINIMUM_ID_VERSION {
 		// Return quietly, it's not a big deal
+		return
+	}
+	if err = checkIdentity(name, version, id); err != nil {
 		return
 	}
 

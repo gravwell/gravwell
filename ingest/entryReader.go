@@ -38,6 +38,8 @@ const (
 	confirmTagSize       int = 4 + 8
 	pongEncodeSize       int = 4 //cmd
 	minBufferSize        int = 1024
+
+	maxIngesterInfoSize uint32 = 1024 //max size of each ingester ID string: name, version, and UUID
 )
 
 var (
@@ -48,6 +50,7 @@ var (
 	errFailBufferTooSmall  = errors.New("Buffer too small for encoded command")
 	errFailedToReadCommand = errors.New("Failed to read command")
 	ErrOversizedEntry      = errors.New("Entry data exceeds maximum size")
+	ErrOversizedIdentity   = errors.New("Ingester name, version, or UUID is too long")
 	ErrPendingDittoBlock   = errors.New("Received ditto block")
 
 	ackBatchReadTimerDuration = 10 * time.Millisecond
@@ -705,6 +708,9 @@ func (er *EntryReader) SetupConnection() (err error) {
 				return errFailedFullRead
 			}
 			length := binary.LittleEndian.Uint32(er.buff[0:4])
+			if length > maxIngesterInfoSize {
+				return ErrOversizedIdentity
+			}
 			name := make([]byte, length)
 			n, err = io.ReadFull(er.bIO, name)
 			if err != nil {
@@ -722,6 +728,9 @@ func (er *EntryReader) SetupConnection() (err error) {
 				return errFailedFullRead
 			}
 			length = binary.LittleEndian.Uint32(er.buff[0:4])
+			if length > maxIngesterInfoSize {
+				return ErrOversizedIdentity
+			}
 			version := make([]byte, length)
 			n, err = io.ReadFull(er.bIO, version)
 			if err != nil {
@@ -740,6 +749,9 @@ func (er *EntryReader) SetupConnection() (err error) {
 				return errFailedFullRead
 			}
 			length = binary.LittleEndian.Uint32(er.buff[0:4])
+			if length > maxIngesterInfoSize {
+				return ErrOversizedIdentity
+			}
 			id := make([]byte, length)
 			n, err = io.ReadFull(er.bIO, id)
 			if err != nil {
