@@ -1061,8 +1061,11 @@ type Token struct {
 }
 
 // TokenPatch is the type used to request an update to an existing Token and the capabilities it provides.
+// A token's owner and ACLs cannot change, so it does not embed CommonFieldsPatch.
 type TokenPatch struct {
-	CommonFieldsPatch
+	Description Optional[string]   `json:",omitzero"`
+	Labels      Optional[[]string] `json:",omitzero"`
+	Name        Optional[string]   `json:",omitzero"`
 	// If capabilities is set, it must contain at least 1 capability.
 	Capabilities Optional[[]string] `json:",omitzero"`
 }
@@ -1070,8 +1073,10 @@ type TokenPatch struct {
 // ToPatch converts t into a TokenPatch with every field set.
 func (t Token) ToPatch() TokenPatch {
 	return TokenPatch{
-		CommonFieldsPatch: t.CommonFields.ToPatch(),
-		Capabilities:      NewOptional(t.Capabilities),
+		Description:  NewOptional(t.Description),
+		Labels:       NewOptional(t.Labels),
+		Name:         NewOptional(t.Name),
+		Capabilities: NewOptional(t.Capabilities),
 	}
 }
 
