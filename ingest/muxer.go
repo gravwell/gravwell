@@ -318,6 +318,9 @@ func newIngestMuxer(c MuxerConfig) (*IngestMuxer, error) {
 	} else if c.MaxEntrySize > MAX_ENTRY_SIZE || c.MaxEntrySize < 0 {
 		return nil, ErrInvalidMaxEntrySize
 	}
+	if err := checkIdentity(c.IngesterName, c.IngesterVersion, c.IngesterUUID); err != nil {
+		return nil, err
+	}
 
 	localTags := make([]string, 0, len(c.Tags))
 	for i := range c.Tags {

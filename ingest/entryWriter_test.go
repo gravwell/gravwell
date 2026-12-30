@@ -26,6 +26,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gravwell/gravwell/v4/ingest/entry"
 )
 
@@ -488,6 +489,141 @@ func TestIngesterInfoRace(t *testing.T) {
 	}
 	if v := er.GetIngesterAPIVersion(); v != VERSION {
 		t.Fatalf("ingester API version is %d, want %d", v, VERSION)
+	}
+}
+
+// newSetupReader returns a started EntryReader and the ingester side of its connection,
+// the caller has to consume whatever the reader sends back.
+func newSetupReader(t *testing.T) (er *EntryReader, cli net.Conn) {
+	t.Helper()
+	cli, srv := net.Pipe()
+	er, err := NewEntryReaderEx(EntryReaderWriterConfig{
+		Conn:                  srv,
+		OutstandingEntryCount: 64,
+		BufferSize:            minBufferSize,
+		Timeout:               time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = er.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		er.Close() //stops the ack routine, but leaves the connection open
+		srv.Close()
+		cli.Close()
+	})
+	return
+}
+
+// TestIngesterInfoMaxSize makes sure identification strings are accepted right up to the limit.
+func TestIngesterInfoMaxSize(t *testing.T) {
+	er, cli := newSetupReader(t)
+	go io.Copy(io.Discard, cli)
+	name := strings.Repeat(`n`, int(maxIngesterInfoSize))
+	version := strings.Repeat(`v`, int(maxIngesterInfoSize))
+	id := strings.Repeat(`u`, int(maxIngesterInfoSize))
+	go func() {
+		if err := writeIdentBlock(cli, name, version, id); err == nil {
+			cli.Write(NEW_ENTRY_MAGIC.Buff()) //ends the setup loop
+		}
+	}()
+	if err := er.SetupConnection(); err != nil {
+		t.Fatalf("SetupConnection failed: %v", err)
+	}
+	if n, v, u := er.GetIngesterInfo(); n != name || v != version || u != id {
+		t.Fatalf("bad ingester info: got lengths %d %d %d", len(n), len(v), len(u))
+	}
+}
+
+// TestIngesterInfoOversized makes sure an identification string over the limit is
+// refused based on its length alone, the string itself is never sent.
+func TestIngesterInfoOversized(t *testing.T) {
+	for i, field := range []string{`name`, `version`, `uuid`} {
+		t.Run(field, func(t *testing.T) {
+			er, cli := newSetupReader(t)
+			go io.Copy(io.Discard, cli)
+			buff := ID_MAGIC.Buff()
+			for range i {
+				buff = append(buff, 1, 0, 0, 0, 'x') //valid values for the preceding fields
+			}
+			buff = binary.LittleEndian.AppendUint32(buff, maxIngesterInfoSize+1)
+			go cli.Write(buff)
+			if err := er.SetupConnection(); !errors.Is(err, ErrOversizedIdentity) {
+				t.Fatalf("expected %v, got %v", ErrOversizedIdentity, err)
+			}
+			if n, v, u := er.GetIngesterInfo(); n != `` || v != `` || u != `` {
+				t.Fatalf("ingester info set from a refused block: %q %q %q", n, v, u)
+			}
+		})
+	}
+}
+
+// identityLimitTests are the identities that the sending side has to accept or refuse.
+var identityLimitTests = []struct {
+	field             string
+	name, version, id string
+	want              error
+}{
+	{`limit`, strings.Repeat(`n`, int(maxIngesterInfoSize)), strings.Repeat(`v`, int(maxIngesterInfoSize)), uuid.Nil.String(), nil},
+	{`name`, strings.Repeat(`n`, int(maxIngesterInfoSize)+1), `v`, uuid.Nil.String(), ErrOversizedIdentity},
+	{`version`, `n`, strings.Repeat(`v`, int(maxIngesterInfoSize)+1), uuid.Nil.String(), ErrOversizedIdentity},
+	{`uuid`, `n`, `v`, strings.Repeat(`u`, int(maxIngesterInfoSize)+1), ErrOversizedIdentity},
+}
+
+// TestMuxerIdentityLimit makes sure an identity that no indexer will accept is refused
+// when the muxer is created, rather than failing on every connection attempt.
+func TestMuxerIdentityLimit(t *testing.T) {
+	for _, tc := range identityLimitTests {
+		t.Run(tc.field, func(t *testing.T) {
+			//never started, so nothing tries to connect
+			if _, err := NewUniformMuxer(UniformMuxerConfig{
+				Destinations:    []string{`tcp://127.0.0.1:4023`},
+				Tags:            []string{`test`},
+				Auth:            `test`,
+				IngesterName:    tc.name,
+				IngesterVersion: tc.version,
+				IngesterUUID:    tc.id,
+			}); !errors.Is(err, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestIdentifyIngesterLimit makes sure the writer refuses an oversized identity
+// itself, the reader must never see any of it.
+func TestIdentifyIngesterLimit(t *testing.T) {
+	for _, tc := range identityLimitTests {
+		t.Run(tc.field, func(t *testing.T) {
+			er, cli := newSetupReader(t)
+			ew, err := NewEntryWriter(cli)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ew.serverVersion = VERSION
+			done := make(chan error, 1)
+			go func() {
+				err := er.SetupConnection()
+				er.conn.Close() //callers hang up when setup fails
+				done <- err
+			}()
+			if err = ew.IdentifyIngester(tc.name, tc.version, tc.id); !errors.Is(err, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, err)
+			}
+			cli.Close()
+			if err = <-done; !errors.Is(err, io.EOF) {
+				t.Fatalf("reader should only see the connection close, got %v", err)
+			}
+			var name, version, id string
+			if tc.want == nil {
+				name, version, id = tc.name, tc.version, tc.id
+			}
+			if n, v, u := er.GetIngesterInfo(); n != name || v != version || u != id {
+				t.Fatalf("bad ingester info: got lengths %d %d %d", len(n), len(v), len(u))
+			}
+		})
 	}
 }
 
